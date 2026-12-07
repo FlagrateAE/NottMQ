@@ -1,5 +1,4 @@
 using FluentAssertions;
-using NottMQ.Core.Configuration;
 using NottMQ.Core.Sessions;
 using NottMQ.Protocol.Packets;
 using NottMQ.Protocol.Primitives;
@@ -12,7 +11,7 @@ public class MqttConnectionHandlerTests
     public async Task HandlePacket_FirstPacketNotConnect_ClosesWithoutConnAck()
     {
         var conn = new FakeClientConnection();
-        var handler = new MqttConnectionHandler(conn, new SessionManager(), new BrokerOptions());
+        var handler = new MqttConnectionHandler(conn, new SessionManager());
 
         await handler.HandlePacketAsync(PingReqPacket.Instance);
 
@@ -25,7 +24,7 @@ public class MqttConnectionHandlerTests
     public async Task HandlePacket_SecondConnect_ClosesConnection()
     {
         var conn = new FakeClientConnection();
-        var handler = new MqttConnectionHandler(conn, new SessionManager(), new BrokerOptions());
+        var handler = new MqttConnectionHandler(conn, new SessionManager());
 
         await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
         await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
@@ -43,7 +42,7 @@ public class MqttConnectionHandlerTests
         byte protocolLevel)
     {
         var conn = new FakeClientConnection();
-        var handler = new MqttConnectionHandler(conn, new SessionManager(), new BrokerOptions());
+        var handler = new MqttConnectionHandler(conn, new SessionManager());
 
         await handler.HandlePacketAsync(new ConnectPacket
         {
@@ -65,7 +64,7 @@ public class MqttConnectionHandlerTests
     public async Task HandlePacket_EmptyClientIdCleanSessionFalse_SendsIdentifierRejectedAndCloses()
     {
         var conn = new FakeClientConnection();
-        var handler = new MqttConnectionHandler(conn, new SessionManager(), new BrokerOptions());
+        var handler = new MqttConnectionHandler(conn, new SessionManager());
 
         await handler.HandlePacketAsync(new ConnectPacket
         {
@@ -87,7 +86,7 @@ public class MqttConnectionHandlerTests
     {
         var conn = new FakeClientConnection();
         var sessions = new SessionManager();
-        var handler = new MqttConnectionHandler(conn, sessions, new BrokerOptions());
+        var handler = new MqttConnectionHandler(conn, sessions);
 
         await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
 
@@ -106,7 +105,7 @@ public class MqttConnectionHandlerTests
     public async Task HandlePacket_PingReq_SendsPingRespAndUpdatesActivity()
     {
         var conn = new FakeClientConnection();
-        var handler = new MqttConnectionHandler(conn, new SessionManager(), new BrokerOptions());
+        var handler = new MqttConnectionHandler(conn, new SessionManager());
 
         await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
         DateTime beforePing = handler.Session!.LastActivityUtc;
@@ -124,7 +123,7 @@ public class MqttConnectionHandlerTests
     public async Task HandlePacket_Disconnect_MarksCleanDisconnectAndCloses()
     {
         var conn = new FakeClientConnection();
-        var handler = new MqttConnectionHandler(conn, new SessionManager(), new BrokerOptions());
+        var handler = new MqttConnectionHandler(conn, new SessionManager());
 
         await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
         ClientSession session = handler.Session!;
@@ -140,7 +139,7 @@ public class MqttConnectionHandlerTests
     {
         var conn = new FakeClientConnection();
         var sessions = new SessionManager();
-        var handler = new MqttConnectionHandler(conn, sessions, new BrokerOptions());
+        var handler = new MqttConnectionHandler(conn, sessions);
 
         await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
         sessions.ActiveSessionCount.Should().Be(1);

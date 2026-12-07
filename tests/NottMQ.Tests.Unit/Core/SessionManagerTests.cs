@@ -21,14 +21,11 @@ public class SessionManagerTests
             new ConnectPacket { ClientId = string.Empty, CleanSession = true },
             conn2);
 
-        result1.Succeeded.Should().BeTrue();
-        result1.ReturnCode.Should().Be(ConnectReturnCode.Accepted);
-        result1.Session.Should().NotBeNull();
-        result1.Session!.ClientId.Should().NotBeNullOrWhiteSpace();
+        var accepted1 = result1.Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+        accepted1.Session.ClientId.Should().NotBeNullOrWhiteSpace();
 
-        result2.Succeeded.Should().BeTrue();
-        result2.Session.Should().NotBeNull();
-        result2.Session!.ClientId.Should().NotBe(result1.Session.ClientId);
+        var accepted2 = result2.Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+        accepted2.Session.ClientId.Should().NotBe(accepted1.Session.ClientId);
         manager.ActiveSessionCount.Should().Be(2);
     }
 
@@ -42,9 +39,8 @@ public class SessionManagerTests
             new ConnectPacket { ClientId = string.Empty, CleanSession = false },
             conn);
 
-        result.Succeeded.Should().BeFalse();
-        result.ReturnCode.Should().Be(ConnectReturnCode.IdentifierRejected);
-        result.Session.Should().BeNull();
+        var rejected = result.Should().BeOfType<SessionRegistrationResult.Rejected>().Which;
+        rejected.ReturnCode.Should().Be(ConnectReturnCode.IdentifierRejected);
         manager.ActiveSessionCount.Should().Be(0);
     }
 
@@ -55,29 +51,28 @@ public class SessionManagerTests
         var oldConn = new FakeClientConnection("old");
         var newConn = new FakeClientConnection("new");
 
-        var first = await manager.TryRegisterSessionAsync(
+        var first = (await manager.TryRegisterSessionAsync(
             new ConnectPacket { ClientId = "device-1", CleanSession = true },
-            oldConn);
+            oldConn)).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
 
-        var second = await manager.TryRegisterSessionAsync(
+        var second = (await manager.TryRegisterSessionAsync(
             new ConnectPacket { ClientId = "device-1", CleanSession = true },
-            newConn);
+            newConn)).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
 
         oldConn.IsClosed.Should().BeTrue();
         oldConn.CloseReason.Should().Be("Session takeover");
 
-        second.Succeeded.Should().BeTrue();
         newConn.IsClosed.Should().BeFalse();
         manager.ActiveSessionCount.Should().Be(1);
         manager.TryGetSession("device-1", out ClientSession? current).Should().BeTrue();
         current.Should().BeSameAs(second.Session);
 
         // Removing the stale session reference must not remove the new active session.
-        manager.RemoveSession("device-1", first.Session!).Should().BeFalse();
+        manager.RemoveSession("device-1", first.Session).Should().BeFalse();
         manager.ActiveSessionCount.Should().Be(1);
 
         // Removing the current session reference succeeds.
-        manager.RemoveSession("device-1", second.Session!).Should().BeTrue();
+        manager.RemoveSession("device-1", second.Session).Should().BeTrue();
         manager.ActiveSessionCount.Should().Be(0);
     }
 

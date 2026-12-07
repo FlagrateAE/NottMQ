@@ -42,7 +42,7 @@ public sealed class TcpClientConnection : IClientConnection
         _stream = tcpClient.GetStream();
         _pipeReader = PipeReader.Create(_stream);
         _pipeWriter = PipeWriter.Create(_stream);
-        _handler = new MqttConnectionHandler(this, sessionManager, options);
+        _handler = new MqttConnectionHandler(this, sessionManager);
     }
 
     public string ConnectionId { get; }

@@ -1,5 +1,4 @@
 using NottMQ.Core.Abstractions;
-using NottMQ.Core.Configuration;
 using NottMQ.Protocol.Packets;
 using NottMQ.Protocol.Primitives;
 
@@ -10,24 +9,26 @@ namespace NottMQ.Core.Sessions;
 /// </summary>
 public sealed class MqttConnectionHandler
 {
-    private const string SupportedProtocolName = MqttProtocolConstants.ProtocolName;
-    private const byte SupportedProtocolLevel = MqttProtocolConstants.ProtocolLevel;
+    private enum ConnectionState
+    {
+        AwaitingConnect,
+        Connected,
+        Closed
+    }
 
     private readonly IClientConnection _connection;
     private readonly SessionManager _sessionManager;
-    private readonly BrokerOptions _options;
+    private ConnectionState _state = ConnectionState.AwaitingConnect;
 
     public MqttConnectionHandler(
         IClientConnection connection,
-        SessionManager sessionManager,
-        BrokerOptions? options = null)
+        SessionManager sessionManager)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(sessionManager);
 
         _connection = connection;
         _sessionManager = sessionManager;
-        _options = options ?? new BrokerOptions();
     }
 
     public ClientSession? Session { get; private set; }
@@ -36,18 +37,26 @@ public sealed class MqttConnectionHandler
     {
         ArgumentNullException.ThrowIfNull(packet);
 
-        if (Session is null)
+        switch (_state)
         {
-            await HandleConnectHandshakeAsync(packet, cancellationToken).ConfigureAwait(false);
-            return;
+            case ConnectionState.AwaitingConnect:
+                await HandleConnectHandshakeAsync(packet, cancellationToken).ConfigureAwait(false);
+                return;
+
+            case ConnectionState.Closed:
+                return;
+
+            case ConnectionState.Connected:
+                break;
         }
 
-        Session.Touch();
+        Session!.Touch();
 
         switch (packet)
         {
             case ConnectPacket:
                 // [MQTT-3.1.0-2] A Client can only send the CONNECT Packet once over a Network Connection.
+                _state = ConnectionState.Closed;
                 await _connection.CloseAsync("Duplicate CONNECT packet", cancellationToken).ConfigureAwait(false);
                 break;
 
@@ -59,13 +68,29 @@ public sealed class MqttConnectionHandler
             case DisconnectPacket:
                 // [MQTT-3.14.4-1]
                 Session.MarkCleanDisconnect();
+                _state = ConnectionState.Closed;
                 await _connection.CloseAsync("Client disconnected", cancellationToken).ConfigureAwait(false);
+                break;
+
+            case PublishPacket:
+            case PubAckPacket:
+            case SubscribePacket:
+            case UnsubscribePacket:
+                // Stage 4 will wire routing and QoS 0/1 delivery here.
+                break;
+
+            default:
+                // [MQTT-4.8.0-1] Server-only or unexpected packet types are a protocol violation.
+                _state = ConnectionState.Closed;
+                await _connection.CloseAsync($"Invalid packet type for client: {packet.PacketType}", cancellationToken)
+                    .ConfigureAwait(false);
                 break;
         }
     }
 
     public ValueTask OnDisconnectedAsync()
     {
+        _state = ConnectionState.Closed;
         ClientSession? session = Session;
         if (session is not null)
         {
@@ -81,14 +106,16 @@ public sealed class MqttConnectionHandler
         if (packet is not ConnectPacket connect)
         {
             // [MQTT-3.1.0-1] First packet MUST be CONNECT; close without CONNACK.
+            _state = ConnectionState.Closed;
             await _connection.CloseAsync("First packet must be CONNECT", cancellationToken).ConfigureAwait(false);
             return;
         }
 
-        if (!string.Equals(connect.ProtocolName, SupportedProtocolName, StringComparison.Ordinal) ||
-            connect.ProtocolLevel != SupportedProtocolLevel)
+        if (!string.Equals(connect.ProtocolName, MqttProtocolConstants.ProtocolName, StringComparison.Ordinal) ||
+            connect.ProtocolLevel != MqttProtocolConstants.ProtocolLevel)
         {
             // [MQTT-3.1.2-2]
+            _state = ConnectionState.Closed;
             await _connection.SendAsync(
                 new ConnAckPacket
                 {
@@ -105,29 +132,34 @@ public sealed class MqttConnectionHandler
             .TryRegisterSessionAsync(connect, _connection, cancellationToken)
             .ConfigureAwait(false);
 
-        if (!registration.Succeeded || registration.Session is null)
+        switch (registration)
         {
-            await _connection.SendAsync(
-                new ConnAckPacket
-                {
-                    SessionPresent = false,
-                    ReturnCode = registration.ReturnCode
-                },
-                cancellationToken).ConfigureAwait(false);
+            case SessionRegistrationResult.Rejected rejected:
+                _state = ConnectionState.Closed;
+                await _connection.SendAsync(
+                    new ConnAckPacket
+                    {
+                        SessionPresent = false,
+                        ReturnCode = rejected.ReturnCode
+                    },
+                    cancellationToken).ConfigureAwait(false);
 
-            await _connection.CloseAsync($"Connection rejected: {registration.ReturnCode}", cancellationToken)
-                .ConfigureAwait(false);
-            return;
+                await _connection.CloseAsync($"Connection rejected: {rejected.ReturnCode}", cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+
+            case SessionRegistrationResult.Accepted accepted:
+                Session = accepted.Session;
+                _state = ConnectionState.Connected;
+
+                await _connection.SendAsync(
+                    new ConnAckPacket
+                    {
+                        SessionPresent = false,
+                        ReturnCode = ConnectReturnCode.Accepted
+                    },
+                    cancellationToken).ConfigureAwait(false);
+                return;
         }
-
-        Session = registration.Session;
-
-        await _connection.SendAsync(
-            new ConnAckPacket
-            {
-                SessionPresent = false,
-                ReturnCode = ConnectReturnCode.Accepted
-            },
-            cancellationToken).ConfigureAwait(false);
     }
 }
