@@ -1,4 +1,5 @@
 using NottMQ.Core.Abstractions;
+using NottMQ.Core.Routing;
 using NottMQ.Protocol.Packets;
 using NottMQ.Protocol.Primitives;
 
@@ -18,17 +19,20 @@ public sealed class MqttConnectionHandler
 
     private readonly IClientConnection _connection;
     private readonly SessionManager _sessionManager;
+    private readonly TopicTrie _topicTrie;
     private ConnectionState _state = ConnectionState.AwaitingConnect;
 
     public MqttConnectionHandler(
         IClientConnection connection,
-        SessionManager sessionManager)
+        SessionManager sessionManager,
+        TopicTrie? topicTrie = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(sessionManager);
 
         _connection = connection;
         _sessionManager = sessionManager;
+        _topicTrie = topicTrie ?? new TopicTrie();
     }
 
     public ClientSession? Session { get; private set; }
@@ -72,11 +76,20 @@ public sealed class MqttConnectionHandler
                 await _connection.CloseAsync("Client disconnected", cancellationToken).ConfigureAwait(false);
                 break;
 
-            case PublishPacket:
+            case SubscribePacket subscribe:
+                await HandleSubscribeAsync(Session, subscribe, cancellationToken).ConfigureAwait(false);
+                break;
+
+            case UnsubscribePacket unsubscribe:
+                await HandleUnsubscribeAsync(Session, unsubscribe, cancellationToken).ConfigureAwait(false);
+                break;
+
+            case PublishPacket publish:
+                await HandlePublishAsync(publish, cancellationToken).ConfigureAwait(false);
+                break;
+
             case PubAckPacket:
-            case SubscribePacket:
-            case UnsubscribePacket:
-                // Stage 4 will wire routing and QoS 0/1 delivery here.
+                // Stage 4b will handle QoS 1 PUBACK acknowledgment.
                 break;
 
             default:
@@ -95,7 +108,10 @@ public sealed class MqttConnectionHandler
         if (session is not null)
         {
             Session = null;
-            _sessionManager.RemoveSession(session.ClientId, session);
+            if (_sessionManager.RemoveSession(session.ClientId, session))
+            {
+                _topicTrie.UnsubscribeAll(session.ClientId);
+            }
         }
 
         return ValueTask.CompletedTask;
@@ -160,6 +176,72 @@ public sealed class MqttConnectionHandler
                     },
                     cancellationToken).ConfigureAwait(false);
                 return;
+        }
+    }
+
+    private async ValueTask HandleSubscribeAsync(
+        ClientSession session,
+        SubscribePacket subscribe,
+        CancellationToken cancellationToken)
+    {
+        var returnCodes = new SubscribeReturnCode[subscribe.Subscriptions.Count];
+        for (int i = 0; i < subscribe.Subscriptions.Count; i++)
+        {
+            TopicSubscription subscription = subscribe.Subscriptions[i];
+            // Stage 4a caps granted QoS at AtMostOnce (QoS 0); Stage 4b will raise to AtLeastOnce (QoS 1).
+            _topicTrie.Subscribe(session.ClientId, subscription.TopicFilter, MqttQoS.AtMostOnce);
+            returnCodes[i] = SubscribeReturnCode.SuccessQoS0;
+        }
+
+        await _connection.SendAsync(
+            new SubAckPacket
+            {
+                PacketId = subscribe.PacketId,
+                ReturnCodes = returnCodes
+            },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask HandleUnsubscribeAsync(
+        ClientSession session,
+        UnsubscribePacket unsubscribe,
+        CancellationToken cancellationToken)
+    {
+        foreach (TopicFilter filter in unsubscribe.Topics)
+        {
+            _topicTrie.Unsubscribe(session.ClientId, filter);
+        }
+
+        await _connection.SendAsync(
+            new UnsubAckPacket { PacketId = unsubscribe.PacketId },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask HandlePublishAsync(
+        PublishPacket publish,
+        CancellationToken cancellationToken)
+    {
+        if (publish.QualityOfService != MqttQoS.AtMostOnce)
+        {
+            // Stage 4b will handle QoS 1 delivery/PUBACK and QoS 2 rejection.
+            return;
+        }
+
+        IReadOnlyList<TopicMatch> matches = _topicTrie.Match(publish.Topic);
+        if (matches.Count == 0)
+        {
+            return;
+        }
+
+        // [MQTT-3.3.1-9] Retained messages are not stored; forwarded PUBLISH has RETAIN = 0.
+        var outbound = PublishPacket.CreateQoS0(publish.Topic, publish.Payload, retain: false);
+
+        foreach (TopicMatch match in matches)
+        {
+            if (_sessionManager.TryGetSession(match.ClientId, out ClientSession? targetSession))
+            {
+                await targetSession.Connection.SendAsync(outbound, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 }

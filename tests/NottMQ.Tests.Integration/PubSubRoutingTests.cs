@@ -1,0 +1,268 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text;
+using FluentAssertions;
+using MQTTnet;
+using MQTTnet.Formatter;
+using MQTTnet.Protocol;
+using NottMQ.Core.Configuration;
+using NottMQ.Server;
+
+namespace NottMQ.Tests.Integration;
+
+public class PubSubRoutingTests
+{
+    private static async Task<NottMQBroker> StartBrokerAsync()
+    {
+        var broker = new NottMQBroker(new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0
+        });
+        await broker.StartAsync();
+        return broker;
+    }
+
+    private static async Task<IMqttClient> ConnectClientAsync(int port, string clientId)
+    {
+        var factory = new MqttClientFactory();
+        IMqttClient client = factory.CreateMqttClient();
+        MqttClientOptions options = new MqttClientOptionsBuilder()
+            .WithTcpServer("127.0.0.1", port)
+            .WithProtocolVersion(MqttProtocolVersion.V311)
+            .WithClientId(clientId)
+            .Build();
+
+        await client.ConnectAsync(options);
+        return client;
+    }
+
+    [Fact]
+    public async Task Subscribe_ValidTopic_ReturnsSubAckGrantedQoS0()
+    {
+        await using NottMQBroker broker = await StartBrokerAsync();
+        using IMqttClient client = await ConnectClientAsync(broker.Port, "it-sub-1");
+
+        MqttClientSubscribeResult result = await client.SubscribeAsync(
+            "sensors/temperature",
+            MqttQualityOfServiceLevel.AtLeastOnce);
+
+        result.Items.Should().ContainSingle();
+        result.Items.First().ResultCode.Should().Be(MqttClientSubscribeResultCode.GrantedQoS0);
+
+        await client.DisconnectAsync();
+    }
+
+    [Fact]
+    public async Task PublishQoS0_MatchingSubscriber_ReceivesTopicAndPayload()
+    {
+        await using NottMQBroker broker = await StartBrokerAsync();
+        using IMqttClient subscriber = await ConnectClientAsync(broker.Port, "it-sub-2");
+        using IMqttClient publisher = await ConnectClientAsync(broker.Port, "it-pub-2");
+
+        var received = new TaskCompletionSource<(string Topic, string Payload, bool Retain)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        subscriber.ApplicationMessageReceivedAsync += args =>
+        {
+            string payload = Encoding.UTF8.GetString(args.ApplicationMessage.Payload);
+            received.TrySetResult((args.ApplicationMessage.Topic, payload, args.ApplicationMessage.Retain));
+            return Task.CompletedTask;
+        };
+
+        await subscriber.SubscribeAsync("sensors/room1/temp", MqttQualityOfServiceLevel.AtMostOnce);
+
+        MqttApplicationMessage message = new MqttApplicationMessageBuilder()
+            .WithTopic("sensors/room1/temp")
+            .WithPayload("22.4")
+            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce)
+            .WithRetainFlag(true)
+            .Build();
+
+        await publisher.PublishAsync(message);
+
+        (string topic, string payload, bool retain) = await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        topic.Should().Be("sensors/room1/temp");
+        payload.Should().Be("22.4");
+        retain.Should().BeFalse();
+
+        await subscriber.DisconnectAsync();
+        await publisher.DisconnectAsync();
+    }
+
+    [Fact]
+    public async Task PublishQoS0_WildcardSubscriptions_RoutesPlusAndHashCorrectly()
+    {
+        await using NottMQBroker broker = await StartBrokerAsync();
+        using IMqttClient plusSub = await ConnectClientAsync(broker.Port, "it-sub-plus");
+        using IMqttClient hashSub = await ConnectClientAsync(broker.Port, "it-sub-hash");
+        using IMqttClient publisher = await ConnectClientAsync(broker.Port, "it-pub-3");
+
+        var plusTopics = new ConcurrentQueue<string>();
+        var hashTopics = new ConcurrentQueue<string>();
+        var plusDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hashDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        plusSub.ApplicationMessageReceivedAsync += args =>
+        {
+            plusTopics.Enqueue(args.ApplicationMessage.Topic);
+            if (plusTopics.Count == 1) plusDone.TrySetResult();
+            return Task.CompletedTask;
+        };
+
+        hashSub.ApplicationMessageReceivedAsync += args =>
+        {
+            hashTopics.Enqueue(args.ApplicationMessage.Topic);
+            if (hashTopics.Count == 2) hashDone.TrySetResult();
+            return Task.CompletedTask;
+        };
+
+        await plusSub.SubscribeAsync("home/+/temp", MqttQualityOfServiceLevel.AtMostOnce);
+        await hashSub.SubscribeAsync("home/#", MqttQualityOfServiceLevel.AtMostOnce);
+
+        await publisher.PublishStringAsync("home/kitchen/temp", "21", MqttQualityOfServiceLevel.AtMostOnce);
+        await publisher.PublishStringAsync("home/kitchen/lights/main", "on", MqttQualityOfServiceLevel.AtMostOnce);
+
+        await Task.WhenAll(
+            plusDone.Task.WaitAsync(TimeSpan.FromSeconds(5)),
+            hashDone.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        // Give a brief moment to ensure no extra messages arrive on plusSub.
+        await Task.Delay(100);
+
+        plusTopics.Should().Equal("home/kitchen/temp");
+        hashTopics.Should().BeEquivalentTo(["home/kitchen/temp", "home/kitchen/lights/main"]);
+
+        await plusSub.DisconnectAsync();
+        await hashSub.DisconnectAsync();
+        await publisher.DisconnectAsync();
+    }
+
+    [Fact]
+    public async Task PublishQoS0_SystemTopic_DoesNotMatchRootWildcards()
+    {
+        await using NottMQBroker broker = await StartBrokerAsync();
+        using IMqttClient wildcardSub = await ConnectClientAsync(broker.Port, "it-sub-sys");
+        using IMqttClient publisher = await ConnectClientAsync(broker.Port, "it-pub-sys");
+
+        var received = new ConcurrentQueue<string>();
+        var sentinel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        wildcardSub.ApplicationMessageReceivedAsync += args =>
+        {
+            received.Enqueue(args.ApplicationMessage.Topic);
+            if (args.ApplicationMessage.Topic == "normal/topic")
+            {
+                sentinel.TrySetResult();
+            }
+            return Task.CompletedTask;
+        };
+
+        await wildcardSub.SubscribeAsync("#", MqttQualityOfServiceLevel.AtMostOnce);
+
+        await publisher.PublishStringAsync("$SYS/broker/uptime", "10", MqttQualityOfServiceLevel.AtMostOnce);
+        await publisher.PublishStringAsync("normal/topic", "ok", MqttQualityOfServiceLevel.AtMostOnce);
+
+        await sentinel.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        received.Should().Equal("normal/topic");
+
+        await wildcardSub.DisconnectAsync();
+        await publisher.DisconnectAsync();
+    }
+
+    [Fact]
+    public async Task PublishQoS0_OverlappingSubscriptions_ClientReceivesSingleMessage()
+    {
+        await using NottMQBroker broker = await StartBrokerAsync();
+        using IMqttClient subscriber = await ConnectClientAsync(broker.Port, "it-sub-overlap");
+        using IMqttClient publisher = await ConnectClientAsync(broker.Port, "it-pub-overlap");
+
+        int count = 0;
+        var firstReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        subscriber.ApplicationMessageReceivedAsync += _ =>
+        {
+            if (Interlocked.Increment(ref count) == 1)
+            {
+                firstReceived.TrySetResult();
+            }
+            return Task.CompletedTask;
+        };
+
+        await subscriber.SubscribeAsync(new MqttClientSubscribeOptionsBuilder()
+            .WithTopicFilter("a/+", MqttQualityOfServiceLevel.AtMostOnce)
+            .WithTopicFilter("a/b", MqttQualityOfServiceLevel.AtMostOnce)
+            .WithTopicFilter("#", MqttQualityOfServiceLevel.AtMostOnce)
+            .Build());
+
+        await publisher.PublishStringAsync("a/b", "payload", MqttQualityOfServiceLevel.AtMostOnce);
+
+        await firstReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(150);
+
+        Volatile.Read(ref count).Should().Be(1);
+
+        await subscriber.DisconnectAsync();
+        await publisher.DisconnectAsync();
+    }
+
+    [Fact]
+    public async Task Unsubscribe_StopsSubsequentDeliveries()
+    {
+        await using NottMQBroker broker = await StartBrokerAsync();
+        using IMqttClient subscriber = await ConnectClientAsync(broker.Port, "it-sub-unsub");
+        using IMqttClient publisher = await ConnectClientAsync(broker.Port, "it-pub-unsub");
+
+        var received = new ConcurrentQueue<string>();
+        var firstReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        subscriber.ApplicationMessageReceivedAsync += args =>
+        {
+            received.Enqueue(Encoding.UTF8.GetString(args.ApplicationMessage.Payload));
+            if (received.Count == 1)
+            {
+                firstReceived.TrySetResult();
+            }
+            return Task.CompletedTask;
+        };
+
+        await subscriber.SubscribeAsync("events/status", MqttQualityOfServiceLevel.AtMostOnce);
+        await publisher.PublishStringAsync("events/status", "before", MqttQualityOfServiceLevel.AtMostOnce);
+        await firstReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await subscriber.UnsubscribeAsync("events/status");
+        await publisher.PublishStringAsync("events/status", "after", MqttQualityOfServiceLevel.AtMostOnce);
+        await Task.Delay(150);
+
+        received.Should().Equal("before");
+
+        await subscriber.DisconnectAsync();
+        await publisher.DisconnectAsync();
+    }
+
+    [Fact]
+    public async Task Disconnect_CleansUpSubscriptionsForDisconnectedClient()
+    {
+        await using NottMQBroker broker = await StartBrokerAsync();
+        using IMqttClient subscriber = await ConnectClientAsync(broker.Port, "it-sub-cleanup");
+        using IMqttClient publisher = await ConnectClientAsync(broker.Port, "it-pub-cleanup");
+
+        await subscriber.SubscribeAsync("devices/+/state", MqttQualityOfServiceLevel.AtMostOnce);
+        broker.TopicTrie.SubscriptionCount.Should().Be(1);
+
+        await subscriber.DisconnectAsync();
+
+        // Wait briefly for server-side disconnect cleanup to complete.
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (broker.TopicTrie.SubscriptionCount > 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(25);
+        }
+
+        broker.TopicTrie.SubscriptionCount.Should().Be(0);
+
+        await publisher.PublishStringAsync("devices/dev1/state", "online", MqttQualityOfServiceLevel.AtMostOnce);
+        await publisher.DisconnectAsync();
+    }
+}
