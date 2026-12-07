@@ -30,3 +30,11 @@ jobs:
 
       - name: Test
         run: dotnet test NottMQ.sln --no-build --configuration Release --verbosity normal
+
+      - name: Mutation test (NottMQ.Protocol)
+        working-directory: tests/NottMQ.Tests.Unit
+        run: dotnet tool run dotnet-stryker --configuration Release -p NottMQ.Protocol.csproj
+
+      - name: Mutation test (NottMQ.Core)
+        working-directory: tests/NottMQ.Tests.Unit
+        run: dotnet tool run dotnet-stryker --configuration Release -p NottMQ.Core.csproj

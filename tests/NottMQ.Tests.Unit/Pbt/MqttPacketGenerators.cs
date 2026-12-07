@@ -10,17 +10,26 @@ public static class MqttPacketGenerators
     private static readonly string[] TopicSegments =
     [
         "home", "office", "sensor", "temp", "humidity", "light",
-        "power", "device1", "device2", "status", "data", "metrics"
+        "power", "device1", "device2", "status", "data", "metrics",
+        "", "температура", "温度"
     ];
 
     private static readonly Gen<string> ValidTopicGen =
-        from seg1 in Gen.Elements(TopicSegments)
-        from seg2 in Gen.Elements(TopicSegments)
-        select $"{seg1}/{seg2}";
+        Gen.OneOf(
+            from seg1 in Gen.Elements(TopicSegments)
+            where seg1.Length > 0
+            select seg1,
+            from seg1 in Gen.Elements(TopicSegments)
+            from seg2 in Gen.Elements(TopicSegments)
+            select $"{seg1}/{seg2}",
+            from seg1 in Gen.Elements(TopicSegments)
+            from seg2 in Gen.Elements(TopicSegments)
+            from seg3 in Gen.Elements(TopicSegments)
+            select $"{seg1}/{seg2}/{seg3}");
 
     private static readonly Gen<string> SafeStringGen =
         from id in Gen.Choose(1, 10000)
-        from prefix in Gen.Elements("client_", "node_", "device_", "user_")
+        from prefix in Gen.Elements("client_", "node_", "device_", "user_", "клієнт_", "端末_")
         select $"{prefix}{id}";
 
     private static readonly Gen<bool> BoolGen = Gen.Elements(true, false);
@@ -28,12 +37,17 @@ public static class MqttPacketGenerators
 
     public static Arbitrary<PublishPacket> PublishPackets()
     {
+        var payloadLengthGen = Gen.OneOf(
+            Gen.Choose(0, 64),
+            Gen.Choose(128, 260),
+            Gen.Choose(16_384, 16_500));
+
         var gen = from topic in ValidTopicGen
                   from qos in Gen.Elements(MqttQoS.AtMostOnce, MqttQoS.AtLeastOnce)
                   from packetId in Gen.Choose(1, (int)ushort.MaxValue).Select(x => (ushort)x)
                   from dup in BoolGen
                   from retain in BoolGen
-                  from payloadLength in Gen.Choose(0, 64)
+                  from payloadLength in payloadLengthGen
                   from payloadBytes in Gen.ListOf(ByteGen, payloadLength)
                   select qos == MqttQoS.AtMostOnce
                       ? PublishPacket.CreateQoS0(TopicName.Parse(topic), payloadBytes.ToArray(), retain)
@@ -44,19 +58,37 @@ public static class MqttPacketGenerators
 
     public static Arbitrary<ConnectPacket> ConnectPackets()
     {
+        var willGen = from hasWill in BoolGen
+                      from topic in ValidTopicGen
+                      from qos in Gen.Elements(MqttQoS.AtMostOnce, MqttQoS.AtLeastOnce)
+                      from retain in BoolGen
+                      from msgLen in Gen.Choose(0, 64)
+                      from msgBytes in Gen.ListOf(ByteGen, msgLen)
+                      select hasWill
+                          ? new MqttWill(TopicName.Parse(topic), msgBytes.ToArray(), qos, retain)
+                          : null;
+
+        var credsGen = from hasAuth in BoolGen
+                       from hasPass in BoolGen
+                       from username in SafeStringGen
+                       from passLen in Gen.Choose(0, 32)
+                       from passBytes in Gen.ListOf(ByteGen, passLen)
+                       select hasAuth
+                           ? new MqttCredentials(username, hasPass ? passBytes.ToArray() : null)
+                           : null;
+
         var gen = from clientId in SafeStringGen
                   from cleanSession in BoolGen
                   from keepAlive in Gen.Choose(0, 3600).Select(x => (ushort)x)
-                  from hasAuth in BoolGen
-                  from username in SafeStringGen
-                  from password in SafeStringGen
+                  from will in willGen
+                  from creds in credsGen
                   select new ConnectPacket
                   {
                       ClientId = clientId,
                       CleanSession = cleanSession,
                       KeepAliveSeconds = keepAlive,
-                      Credentials = hasAuth ? new MqttCredentials(username, System.Text.Encoding.UTF8.GetBytes(password)) : null,
-                      Will = null
+                      Credentials = creds,
+                      Will = will
                   };
 
         return Arb.From(gen);

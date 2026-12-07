@@ -245,4 +245,30 @@ public class TopicTrieTests
         trie.Dispose();
         trie.Dispose();
     }
+
+    [Fact]
+    public void Match_AnyDollarTopic_IsIsolatedFromLeadingWildcards()
+    {
+        using var trie = new TopicTrie();
+        trie.Subscribe("rootHash", F("#"), MqttQoS.AtMostOnce).Should().BeTrue();
+        trie.Subscribe("leadingPlus", F("+/x"), MqttQoS.AtMostOnce).Should().BeTrue();
+
+        trie.Match(T("$internal/x")).Should().BeEmpty();
+    }
+
+    // Hypothesis test H8: 65,535-byte topic with 65,536 empty levels must not stack overflow.
+    [Fact]
+    public void Match_DeepestPossibleTopic_DoesNotOverflowStack()
+    {
+        using var trie = new TopicTrie();
+        trie.Subscribe("c1", F("#"), MqttQoS.AtMostOnce);
+        TopicName deepTopic = T(new string('/', ushort.MaxValue));
+
+        IReadOnlyList<TopicMatch> matches = [];
+        var worker = new Thread(() => matches = trie.Match(deepTopic), maxStackSize: 1024 * 1024);
+        worker.Start();
+        worker.Join();
+
+        matches.Should().Equal(new TopicMatch("c1", MqttQoS.AtMostOnce));
+    }
 }

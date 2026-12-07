@@ -182,4 +182,45 @@ public class PacketEncoderDecoderTests
         var decoded = Roundtrip(DisconnectPacket.Instance);
         decoded.Should().Be(DisconnectPacket.Instance);
     }
+
+    [Fact]
+    public void Decode_PublishWithTwoByteRemainingLength_ReadsTopicAndWholePayload()
+    {
+        byte[] payload = Enumerable.Range(0, 200).Select(i => (byte)i).ToArray();
+        // body = topic "t" (2 + 1 bytes) + 200 payload bytes = 203 = 0xCB 0x01
+        byte[] bytes = [0x30, 0xCB, 0x01, 0x00, 0x01, (byte)'t', .. payload];
+        var sequence = new ReadOnlySequence<byte>(bytes);
+
+        MqttDecoder.TryDecode(ref sequence, out MqttPacket? decoded).Should().BeTrue();
+
+        PublishPacket publish = decoded.Should().BeOfType<PublishPacket>().Which;
+        publish.Topic.Value.Should().Be("t");
+        publish.QualityOfService.Should().Be(MqttQoS.AtMostOnce);
+        publish.Payload.ToArray().Should().Equal(payload);
+        sequence.Length.Should().Be(0);
+    }
+
+    [Fact]
+    public void Encode_KnownAnswerBytes_MatchOasisWireFormat()
+    {
+        var connAck = new ConnAckPacket { SessionPresent = true, ReturnCode = ConnectReturnCode.Accepted };
+        EncodeToBytes(connAck).Should().Equal(0x20, 0x02, 0x01, 0x00);
+
+        var pubAck = new PubAckPacket { PacketId = PacketId.Parse(0x1234) };
+        EncodeToBytes(pubAck).Should().Equal(0x40, 0x02, 0x12, 0x34);
+
+        var unsubAck = new UnsubAckPacket { PacketId = PacketId.Parse(0x000A) };
+        EncodeToBytes(unsubAck).Should().Equal(0xB0, 0x02, 0x00, 0x0A);
+
+        EncodeToBytes(PingReqPacket.Instance).Should().Equal(0xC0, 0x00);
+        EncodeToBytes(PingRespPacket.Instance).Should().Equal(0xD0, 0x00);
+        EncodeToBytes(DisconnectPacket.Instance).Should().Equal(0xE0, 0x00);
+    }
+
+    private static byte[] EncodeToBytes(MqttPacket packet)
+    {
+        var writer = new ArrayBufferWriter<byte>();
+        MqttEncoder.Encode(packet, writer);
+        return writer.WrittenSpan.ToArray();
+    }
 }

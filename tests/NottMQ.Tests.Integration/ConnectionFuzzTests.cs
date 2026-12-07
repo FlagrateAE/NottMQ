@@ -12,13 +12,13 @@ namespace NottMQ.Tests.Integration;
 public class ConnectionFuzzTests
 {
     [Fact]
-    public async Task HttpGetPayload_ClosesClientSocket()
+    public async Task HttpGetPayload_ClosesClientSocketImmediatelyWithoutTimeout()
     {
         await using var broker = new NottMQBroker(new BrokerOptions
         {
             Host = IPAddress.Loopback,
             Port = 0,
-            ConnectTimeout = TimeSpan.FromMilliseconds(500)
+            ConnectTimeout = TimeSpan.FromSeconds(30)
         });
         await broker.StartAsync();
 
@@ -26,15 +26,17 @@ public class ConnectionFuzzTests
         await client.ConnectAsync(IPAddress.Loopback, broker.Port);
         await using NetworkStream stream = client.GetStream();
 
-        byte[] httpPayload = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray();
+        // > 71 bytes so 'G' (0x47) + 'E' (0x45 = 69) triggers full decode rejection rather than ConnectTimeout.
+        byte[] httpPayload = "GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: nottmq-fuzz-probe-1234567890\r\n\r\n"u8.ToArray();
         await stream.WriteAsync(httpPayload);
         await stream.FlushAsync();
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         byte[] buffer = new byte[64];
         int read = await stream.ReadAsync(buffer, cts.Token);
 
         read.Should().Be(0);
+        await AssertBrokerHealthyViaPingAsync(broker.Port);
     }
 
     [Fact]
@@ -95,5 +97,34 @@ public class ConnectionFuzzTests
 
         result.ResultCode.Should().Be(MqttClientConnectResultCode.Success);
         await validClient.DisconnectAsync();
+        await AssertBrokerHealthyViaPingAsync(broker.Port);
+    }
+
+    private static async Task AssertBrokerHealthyViaPingAsync(int port)
+    {
+        using var rawClient = new TcpClient();
+        await rawClient.ConnectAsync(IPAddress.Loopback, port);
+        await using NetworkStream stream = rawClient.GetStream();
+
+        byte[] connectAndPing =
+        [
+            0x10, 0x12, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x02, 0x00, 0x3C,
+            0x00, 0x06, (byte)'h', (byte)'e', (byte)'a', (byte)'l', (byte)'t', (byte)'h',
+            0xC0, 0x00
+        ];
+        await stream.WriteAsync(connectAndPing);
+        await stream.FlushAsync();
+
+        byte[] reply = new byte[6];
+        int total = 0;
+        using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (total < reply.Length)
+        {
+            int read = await stream.ReadAsync(reply.AsMemory(total), readCts.Token);
+            if (read == 0) break;
+            total += read;
+        }
+
+        reply[..total].Should().Equal(0x20, 0x02, 0x00, 0x00, 0xD0, 0x00);
     }
 }
