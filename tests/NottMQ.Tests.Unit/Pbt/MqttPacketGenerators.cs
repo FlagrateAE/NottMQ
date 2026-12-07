@@ -74,7 +74,7 @@ public static class MqttPacketGenerators
                       ConnectReturnCode.NotAuthorized)
                   select new ConnAckPacket
                   {
-                      SessionPresent = sessionPresent,
+                      SessionPresent = returnCode == ConnectReturnCode.Accepted && sessionPresent,
                       ReturnCode = returnCode
                   };
 

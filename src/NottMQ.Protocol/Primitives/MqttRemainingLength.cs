@@ -76,6 +76,11 @@ public static class MqttRemainingLength
 
             if ((encodedByte & 0x80) == 0)
             {
+                if (bytesConsumed > 1 && encodedByte == 0)
+                {
+                    throw new MqttProtocolException("Malformed Remaining Length: non-canonical overlong encoding.");
+                }
+
                 length = value;
                 return true;
             }

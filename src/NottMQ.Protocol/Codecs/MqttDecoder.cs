@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using NottMQ.Protocol.Exceptions;
 using NottMQ.Protocol.Packets;
 using NottMQ.Protocol.Primitives;
@@ -15,7 +16,7 @@ public static class MqttDecoder
     /// Attempts to decode a single MQTT packet from the provided sequence buffer,
     /// advancing the buffer if successful.
     /// </summary>
-    public static bool TryDecode(ref ReadOnlySequence<byte> buffer, out MqttPacket? packet)
+    public static bool TryDecode(ref ReadOnlySequence<byte> buffer, [NotNullWhen(true)] out MqttPacket? packet)
     {
         if (TryDecode(buffer, out packet, out SequencePosition consumed, out _))
         {
@@ -32,7 +33,7 @@ public static class MqttDecoder
     /// </summary>
     public static bool TryDecode(
         ReadOnlySequence<byte> buffer,
-        out MqttPacket? packet,
+        [NotNullWhen(true)] out MqttPacket? packet,
         out SequencePosition consumed,
         out SequencePosition examined)
     {
@@ -78,6 +79,13 @@ public static class MqttDecoder
 
         var bodyReader = new SequenceReader<byte>(packetBody);
         packet = DecodePacket(packetType, flags, ref bodyReader, packetBody);
+
+        if (bodyReader.Remaining > 0)
+        {
+            throw new MqttProtocolException(
+                $"Trailing {bodyReader.Remaining} unexpected byte(s) in {packetType} packet.");
+        }
+
         return true;
     }
 
@@ -155,27 +163,26 @@ public static class MqttDecoder
 
     private static ConnectPacket DecodeConnect(ref SequenceReader<byte> reader)
     {
-        if (!MqttPrimitives.TryReadString(ref reader, out string? protocolName) ||
-            protocolName != MqttProtocolConstants.ProtocolName)
+        string protocolName = ReadString(ref reader, "Protocol Name in CONNECT");
+        if (protocolName != MqttProtocolConstants.ProtocolName)
         {
             throw new MqttProtocolException($"[MQTT-3.1.2-1] Invalid protocol name '{protocolName}', expected '{MqttProtocolConstants.ProtocolName}'.");
         }
 
-        if (!reader.TryRead(out byte protocolLevel))
-        {
-            throw new MqttProtocolException("Unexpected EOF reading Protocol Level in CONNECT.");
-        }
-
+        byte protocolLevel = ReadByte(ref reader, "Protocol Level in CONNECT");
         if (protocolLevel != MqttProtocolConstants.ProtocolLevel)
         {
-            throw new MqttProtocolException($"[MQTT-3.1.2-2] Unsupported protocol level '{protocolLevel}', expected {MqttProtocolConstants.ProtocolLevel} (v3.1.1).");
+            // [MQTT-3.1.2-2] Stop parsing body (other protocol versions have different layouts)
+            // and let the connection handler respond with CONNACK 0x01 and close.
+            reader.Advance(reader.Remaining);
+            return new ConnectPacket
+            {
+                ProtocolName = protocolName,
+                ProtocolLevel = protocolLevel
+            };
         }
 
-        if (!reader.TryRead(out byte connectFlagsByte))
-        {
-            throw new MqttProtocolException("Unexpected EOF reading Connect Flags.");
-        }
-
+        byte connectFlagsByte = ReadByte(ref reader, "Connect Flags");
         var connectFlags = (ConnectFlags)connectFlagsByte;
 
         // [MQTT-3.1.2-3] The Server MUST validate that the reserved flag in the CONNECT packet is set to 0.
@@ -206,72 +213,31 @@ public static class MqttDecoder
             throw new MqttProtocolException("[MQTT-3.1.2-22] If the User Name Flag is 0, Password Flag MUST be 0.");
         }
 
-        if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort keepAlive))
-        {
-            throw new MqttProtocolException("Unexpected EOF reading KeepAlive.");
-        }
-
-        // Payload
-        if (!MqttPrimitives.TryReadString(ref reader, out string? clientId))
-        {
-            throw new MqttProtocolException("Unexpected EOF reading Client Identifier.");
-        }
+        ushort keepAlive = ReadUInt16(ref reader, "KeepAlive");
+        string clientId = ReadString(ref reader, "Client Identifier");
 
         MqttWill? will = null;
         if (willFlag)
         {
-            if (!MqttPrimitives.TryReadString(ref reader, out string? rawWillTopic))
-            {
-                throw new MqttProtocolException("Unexpected EOF reading Will Topic.");
-            }
-
+            string rawWillTopic = ReadString(ref reader, "Will Topic");
             if (!TopicName.TryCreate(rawWillTopic, out TopicName? willTopic))
             {
                 throw new MqttProtocolException($"[MQTT-4.7.1-1] [MQTT-4.7.3-1] Invalid Will Topic Name: '{rawWillTopic}'.");
             }
 
-            if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort willMsgLength))
-            {
-                throw new MqttProtocolException("Unexpected EOF reading Will Message length.");
-            }
-
-            if (reader.Remaining < willMsgLength)
-            {
-                throw new MqttProtocolException("Unexpected EOF reading Will Message payload.");
-            }
-
-            var willSeq = reader.Sequence.Slice(reader.Position, willMsgLength);
-            reader.Advance(willMsgLength);
-            will = new MqttWill(willTopic, willSeq.ToArray(), willQoS, willRetain);
+            ReadOnlyMemory<byte> willMessage = ReadBinary(ref reader, "Will Message");
+            will = new MqttWill(willTopic, willMessage, willQoS, willRetain);
         }
 
         MqttCredentials? credentials = null;
         if (usernameFlag)
         {
-            if (!MqttPrimitives.TryReadString(ref reader, out string? username))
-            {
-                throw new MqttProtocolException("Unexpected EOF reading Username.");
-            }
+            string username = ReadString(ref reader, "Username");
+            ReadOnlyMemory<byte>? password = passwordFlag
+                ? ReadBinary(ref reader, "Password")
+                : null;
 
-            ReadOnlyMemory<byte>? password = null;
-            if (passwordFlag)
-            {
-                if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort passwordLength))
-                {
-                    throw new MqttProtocolException("Unexpected EOF reading Password length.");
-                }
-
-                if (reader.Remaining < passwordLength)
-                {
-                    throw new MqttProtocolException("Unexpected EOF reading Password payload.");
-                }
-
-                var passwordSeq = reader.Sequence.Slice(reader.Position, passwordLength);
-                reader.Advance(passwordLength);
-                password = passwordSeq.ToArray();
-            }
-
-            credentials = new MqttCredentials(username!, password);
+            credentials = new MqttCredentials(username, password);
         }
 
         return new ConnectPacket
@@ -280,7 +246,7 @@ public static class MqttDecoder
             ProtocolLevel = protocolLevel,
             CleanSession = cleanSession,
             KeepAliveSeconds = keepAlive,
-            ClientId = clientId!,
+            ClientId = clientId,
             Will = will,
             Credentials = credentials
         };
@@ -288,10 +254,7 @@ public static class MqttDecoder
 
     private static ConnAckPacket DecodeConnAck(ref SequenceReader<byte> reader)
     {
-        if (!reader.TryRead(out byte flagsByte))
-        {
-            throw new MqttProtocolException("Unexpected EOF reading CONNACK flags.");
-        }
+        byte flagsByte = ReadByte(ref reader, "CONNACK flags");
 
         if ((flagsByte & 0xFE) != 0)
         {
@@ -299,16 +262,23 @@ public static class MqttDecoder
         }
 
         bool sessionPresent = (flagsByte & 0x01) != 0;
+        byte returnCodeByte = ReadByte(ref reader, "CONNACK return code");
 
-        if (!reader.TryRead(out byte returnCodeByte))
+        if (returnCodeByte > (byte)ConnectReturnCode.NotAuthorized)
         {
-            throw new MqttProtocolException("Unexpected EOF reading CONNACK return code.");
+            throw new MqttProtocolException($"[MQTT-3.2.2-3] Invalid CONNACK return code: 0x{returnCodeByte:X2}.");
+        }
+
+        var returnCode = (ConnectReturnCode)returnCodeByte;
+        if (returnCode != ConnectReturnCode.Accepted && sessionPresent)
+        {
+            throw new MqttProtocolException("[MQTT-3.2.2-4] If a server sends a CONNACK packet containing a non-zero return code it MUST set Session Present to 0.");
         }
 
         return new ConnAckPacket
         {
             SessionPresent = sessionPresent,
-            ReturnCode = (ConnectReturnCode)returnCodeByte
+            ReturnCode = returnCode
         };
     }
 
@@ -324,29 +294,15 @@ public static class MqttDecoder
             throw new MqttProtocolException("QoS 2 PUBLISH is not supported.");
         }
 
-        if (!MqttPrimitives.TryReadString(ref reader, out string? rawTopic) || rawTopic == null)
-        {
-            throw new MqttProtocolException("Unexpected EOF reading Topic Name in PUBLISH.");
-        }
-
+        string rawTopic = ReadString(ref reader, "Topic Name in PUBLISH");
         if (!TopicName.TryCreate(rawTopic, out TopicName? topic))
         {
             throw new MqttProtocolException($"[MQTT-4.7.1-1] [MQTT-4.7.3-1] Invalid Topic Name in PUBLISH: '{rawTopic}'.");
         }
 
-        PacketId? packetId = null;
-        if (qos > MqttQoS.AtMostOnce)
-        {
-            if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort rawId))
-            {
-                throw new MqttProtocolException("Unexpected EOF reading Packet Identifier in PUBLISH.");
-            }
-            if (!PacketId.TryCreate(rawId, out PacketId validId))
-            {
-                throw new MqttProtocolException("[MQTT-2.3.1-1] Packet Identifier in PUBLISH MUST be non-zero.");
-            }
-            packetId = validId;
-        }
+        PacketId? packetId = qos > MqttQoS.AtMostOnce
+            ? ReadPacketId(ref reader, "PUBLISH")
+            : null;
 
         // Remaining bytes form the Payload
         ReadOnlySequence<byte> payloadSequence = bodySequence.Slice(reader.Position);
@@ -372,16 +328,13 @@ public static class MqttDecoder
 
         while (reader.Remaining > 0)
         {
-            if (!MqttPrimitives.TryReadString(ref reader, out string? rawFilter) ||
-                !TopicFilter.TryCreate(rawFilter, out TopicFilter? topicFilter))
+            string rawFilter = ReadString(ref reader, "topic filter in SUBSCRIBE");
+            if (!TopicFilter.TryCreate(rawFilter, out TopicFilter? topicFilter))
             {
                 throw new MqttProtocolException("[MQTT-4.7.1-2] [MQTT-4.7.3-1] Invalid or empty topic filter in SUBSCRIBE.");
             }
 
-            if (!reader.TryRead(out byte qosByte))
-            {
-                throw new MqttProtocolException("Unexpected EOF reading requested QoS in SUBSCRIBE.");
-            }
+            byte qosByte = ReadByte(ref reader, "requested QoS in SUBSCRIBE");
 
             if ((qosByte & 0xFC) != 0)
             {
@@ -417,10 +370,7 @@ public static class MqttDecoder
 
         while (reader.Remaining > 0)
         {
-            if (!reader.TryRead(out byte codeByte))
-            {
-                break;
-            }
+            byte codeByte = ReadByte(ref reader, "SUBACK return code");
 
             if (codeByte != 0x00 && codeByte != 0x01 && codeByte != 0x02 && codeByte != 0x80)
             {
@@ -450,8 +400,8 @@ public static class MqttDecoder
 
         while (reader.Remaining > 0)
         {
-            if (!MqttPrimitives.TryReadString(ref reader, out string? rawTopic) ||
-                !TopicFilter.TryCreate(rawTopic, out TopicFilter? topicFilter))
+            string rawTopic = ReadString(ref reader, "topic filter in UNSUBSCRIBE");
+            if (!TopicFilter.TryCreate(rawTopic, out TopicFilter? topicFilter))
             {
                 throw new MqttProtocolException("[MQTT-4.7.1-2] [MQTT-4.7.3-1] Invalid or empty topic filter in UNSUBSCRIBE.");
             }
@@ -479,16 +429,55 @@ public static class MqttDecoder
 
     private static PacketId ReadPacketId(ref SequenceReader<byte> reader, string packetName)
     {
-        if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort rawId))
-        {
-            throw new MqttProtocolException($"Unexpected EOF reading Packet Identifier in {packetName}.");
-        }
-
+        ushort rawId = ReadUInt16(ref reader, $"Packet Identifier in {packetName}");
         if (!PacketId.TryCreate(rawId, out PacketId packetId))
         {
             throw new MqttProtocolException($"[MQTT-2.3.1-1] Packet Identifier in {packetName} MUST be non-zero.");
         }
 
         return packetId;
+    }
+
+    private static byte ReadByte(ref SequenceReader<byte> reader, string fieldName)
+    {
+        if (!reader.TryRead(out byte value))
+        {
+            throw new MqttProtocolException($"Unexpected EOF reading {fieldName}.");
+        }
+
+        return value;
+    }
+
+    private static ushort ReadUInt16(ref SequenceReader<byte> reader, string fieldName)
+    {
+        if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort value))
+        {
+            throw new MqttProtocolException($"Unexpected EOF reading {fieldName}.");
+        }
+
+        return value;
+    }
+
+    private static string ReadString(ref SequenceReader<byte> reader, string fieldName)
+    {
+        if (!MqttPrimitives.TryReadString(ref reader, out string? value))
+        {
+            throw new MqttProtocolException($"Unexpected EOF reading {fieldName}.");
+        }
+
+        return value;
+    }
+
+    private static ReadOnlyMemory<byte> ReadBinary(ref SequenceReader<byte> reader, string fieldName)
+    {
+        ushort length = ReadUInt16(ref reader, $"{fieldName} length");
+        if (reader.Remaining < length)
+        {
+            throw new MqttProtocolException($"Unexpected EOF reading {fieldName} payload.");
+        }
+
+        ReadOnlySequence<byte> slice = reader.Sequence.Slice(reader.Position, length);
+        reader.Advance(length);
+        return slice.Length > 0 ? slice.ToArray() : ReadOnlyMemory<byte>.Empty;
     }
 }

@@ -120,16 +120,14 @@ public static class MqttEncoder
         if (packet.Will is { } willPayload)
         {
             MqttPrimitives.WriteString(bodyWriter, willPayload.Topic.Value);
-            MqttPrimitives.WriteUInt16(bodyWriter, (ushort)willPayload.Message.Length);
-            bodyWriter.Write(willPayload.Message.Span);
+            MqttPrimitives.WriteBinary(bodyWriter, willPayload.Message.Span);
         }
         if (packet.Credentials is { } credPayload)
         {
             MqttPrimitives.WriteString(bodyWriter, credPayload.Username);
             if (credPayload.Password is { } passwordBytes)
             {
-                MqttPrimitives.WriteUInt16(bodyWriter, (ushort)passwordBytes.Length);
-                bodyWriter.Write(passwordBytes.Span);
+                MqttPrimitives.WriteBinary(bodyWriter, passwordBytes.Span);
             }
         }
 
@@ -138,6 +136,11 @@ public static class MqttEncoder
 
     public static void EncodeConnAck(ConnAckPacket packet, IBufferWriter<byte> writer)
     {
+        if (packet.ReturnCode != ConnectReturnCode.Accepted && packet.SessionPresent)
+        {
+            throw new MqttProtocolException("[MQTT-3.2.2-4] If a server sends a CONNACK packet containing a non-zero return code it MUST set Session Present to 0.");
+        }
+
         Span<byte> body = stackalloc byte[2];
         body[0] = packet.SessionPresent ? (byte)0x01 : (byte)0x00;
         body[1] = (byte)packet.ReturnCode;
