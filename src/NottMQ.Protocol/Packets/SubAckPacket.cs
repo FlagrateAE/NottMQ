@@ -9,7 +9,7 @@ public record SubAckPacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.SubAck;
 
-    public ushort PacketId { get; init; }
+    public PacketId PacketId { get; init; }
     public IReadOnlyList<SubscribeReturnCode> ReturnCodes { get; init; } = Array.Empty<SubscribeReturnCode>();
 
     public virtual bool Equals(SubAckPacket? other)

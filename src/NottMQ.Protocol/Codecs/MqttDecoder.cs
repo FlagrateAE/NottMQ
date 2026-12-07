@@ -305,25 +305,28 @@ public static class MqttDecoder
         var qos = (MqttQoS)((flags >> 1) & 0x03);
         bool retain = (flags & 0x01) != 0;
 
-        if (!MqttPrimitives.TryReadString(ref reader, out string? topic) || topic == null)
+        if (!MqttPrimitives.TryReadString(ref reader, out string? rawTopic) || rawTopic == null)
         {
             throw new MqttProtocolException("Unexpected EOF reading Topic Name in PUBLISH.");
         }
 
-        // [MQTT-4.7.1-1] Topic Names MUST NOT contain wildcards '+' or '#'
-        if (topic.Contains('+') || topic.Contains('#'))
+        if (!TopicName.TryCreate(rawTopic, out TopicName? topic))
         {
-            throw new MqttProtocolException($"[MQTT-4.7.1-1] The Topic Name in the PUBLISH packet MUST NOT contain wildcard characters: {topic}");
+            throw new MqttProtocolException($"[MQTT-4.7.1-1] [MQTT-4.7.3-1] Invalid Topic Name in PUBLISH: '{rawTopic}'.");
         }
 
-        ushort? packetId = null;
+        PacketId? packetId = null;
         if (qos > MqttQoS.AtMostOnce)
         {
-            if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort id))
+            if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort rawId))
             {
                 throw new MqttProtocolException("Unexpected EOF reading Packet Identifier in PUBLISH.");
             }
-            packetId = id;
+            if (!PacketId.TryCreate(rawId, out PacketId validId))
+            {
+                throw new MqttProtocolException("[MQTT-2.3.1-1] Packet Identifier in PUBLISH MUST be non-zero.");
+            }
+            packetId = validId;
         }
 
         // Remaining bytes form the Payload
@@ -344,28 +347,22 @@ public static class MqttDecoder
 
     private static PubAckPacket DecodePubAck(ref SequenceReader<byte> reader)
     {
-        if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort packetId))
-        {
-            throw new MqttProtocolException("Unexpected EOF reading Packet Identifier in PUBACK.");
-        }
-
+        PacketId packetId = ReadPacketId(ref reader, "PUBACK");
         return new PubAckPacket { PacketId = packetId };
     }
 
     private static SubscribePacket DecodeSubscribe(ref SequenceReader<byte> reader)
     {
-        if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort packetId))
-        {
-            throw new MqttProtocolException("Unexpected EOF reading Packet Identifier in SUBSCRIBE.");
-        }
+        PacketId packetId = ReadPacketId(ref reader, "SUBSCRIBE");
 
         var subscriptions = new List<TopicSubscription>();
 
         while (reader.Remaining > 0)
         {
-            if (!MqttPrimitives.TryReadString(ref reader, out string? topicFilter) || string.IsNullOrEmpty(topicFilter))
+            if (!MqttPrimitives.TryReadString(ref reader, out string? rawFilter) ||
+                !TopicFilter.TryCreate(rawFilter, out TopicFilter? topicFilter))
             {
-                throw new MqttProtocolException("Invalid or empty topic filter in SUBSCRIBE.");
+                throw new MqttProtocolException("[MQTT-4.7.1-2] [MQTT-4.7.3-1] Invalid or empty topic filter in SUBSCRIBE.");
             }
 
             if (!reader.TryRead(out byte qosByte))
@@ -401,10 +398,7 @@ public static class MqttDecoder
 
     private static SubAckPacket DecodeSubAck(ref SequenceReader<byte> reader)
     {
-        if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort packetId))
-        {
-            throw new MqttProtocolException("Unexpected EOF reading Packet Identifier in SUBACK.");
-        }
+        PacketId packetId = ReadPacketId(ref reader, "SUBACK");
 
         var returnCodes = new List<SubscribeReturnCode>();
 
@@ -437,21 +431,19 @@ public static class MqttDecoder
 
     private static UnsubscribePacket DecodeUnsubscribe(ref SequenceReader<byte> reader)
     {
-        if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort packetId))
-        {
-            throw new MqttProtocolException("Unexpected EOF reading Packet Identifier in UNSUBSCRIBE.");
-        }
+        PacketId packetId = ReadPacketId(ref reader, "UNSUBSCRIBE");
 
-        var topics = new List<string>();
+        var topics = new List<TopicFilter>();
 
         while (reader.Remaining > 0)
         {
-            if (!MqttPrimitives.TryReadString(ref reader, out string? topic) || string.IsNullOrEmpty(topic))
+            if (!MqttPrimitives.TryReadString(ref reader, out string? rawTopic) ||
+                !TopicFilter.TryCreate(rawTopic, out TopicFilter? topicFilter))
             {
-                throw new MqttProtocolException("Invalid or empty topic filter in UNSUBSCRIBE.");
+                throw new MqttProtocolException("[MQTT-4.7.1-2] [MQTT-4.7.3-1] Invalid or empty topic filter in UNSUBSCRIBE.");
             }
 
-            topics.Add(topic);
+            topics.Add(topicFilter);
         }
 
         if (topics.Count == 0)
@@ -468,11 +460,22 @@ public static class MqttDecoder
 
     private static UnsubAckPacket DecodeUnsubAck(ref SequenceReader<byte> reader)
     {
-        if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort packetId))
+        PacketId packetId = ReadPacketId(ref reader, "UNSUBACK");
+        return new UnsubAckPacket { PacketId = packetId };
+    }
+
+    private static PacketId ReadPacketId(ref SequenceReader<byte> reader, string packetName)
+    {
+        if (!MqttPrimitives.TryReadUInt16(ref reader, out ushort rawId))
         {
-            throw new MqttProtocolException("Unexpected EOF reading Packet Identifier in UNSUBACK.");
+            throw new MqttProtocolException($"Unexpected EOF reading Packet Identifier in {packetName}.");
         }
 
-        return new UnsubAckPacket { PacketId = packetId };
+        if (!PacketId.TryCreate(rawId, out PacketId packetId))
+        {
+            throw new MqttProtocolException($"[MQTT-2.3.1-1] Packet Identifier in {packetName} MUST be non-zero.");
+        }
+
+        return packetId;
     }
 }

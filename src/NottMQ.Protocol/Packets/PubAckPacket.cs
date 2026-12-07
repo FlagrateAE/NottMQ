@@ -9,5 +9,5 @@ public record PubAckPacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.PubAck;
 
-    public ushort PacketId { get; init; }
+    public PacketId PacketId { get; init; }
 }

@@ -159,12 +159,12 @@ public static class MqttEncoder
         var bodyWriter = GetOrCreateBodyWriter();
 
         // Variable Header: Topic Name
-        MqttPrimitives.WriteString(bodyWriter, packet.Topic);
+        MqttPrimitives.WriteString(bodyWriter, packet.Topic.Value);
 
         // Packet Identifier (if QoS > 0)
         if (packet.QualityOfService > MqttQoS.AtMostOnce)
         {
-            MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId!.Value);
+            MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId!.Value.Value);
         }
 
         // Payload
@@ -179,7 +179,7 @@ public static class MqttEncoder
     public static void EncodePubAck(PubAckPacket packet, IBufferWriter<byte> writer)
     {
         Span<byte> body = stackalloc byte[2];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(body, packet.PacketId);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(body, packet.PacketId.Value);
         WritePacket(PacketType.PubAck, 0x00, body, writer);
     }
 
@@ -191,11 +191,11 @@ public static class MqttEncoder
         }
 
         var bodyWriter = GetOrCreateBodyWriter();
-        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId);
+        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId.Value);
 
         foreach (var sub in packet.Subscriptions)
         {
-            MqttPrimitives.WriteString(bodyWriter, sub.TopicFilter);
+            MqttPrimitives.WriteString(bodyWriter, sub.TopicFilter.Value);
             Span<byte> qosSpan = bodyWriter.GetSpan(1);
             qosSpan[0] = (byte)sub.RequestedQoS;
             bodyWriter.Advance(1);
@@ -213,7 +213,7 @@ public static class MqttEncoder
         }
 
         var bodyWriter = GetOrCreateBodyWriter();
-        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId);
+        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId.Value);
 
         foreach (var code in packet.ReturnCodes)
         {
@@ -233,11 +233,11 @@ public static class MqttEncoder
         }
 
         var bodyWriter = GetOrCreateBodyWriter();
-        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId);
+        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId.Value);
 
         foreach (var topic in packet.Topics)
         {
-            MqttPrimitives.WriteString(bodyWriter, topic);
+            MqttPrimitives.WriteString(bodyWriter, topic.Value);
         }
 
         // [MQTT-3.10.1-1] Reserved flags MUST be 0010 (0x02)
@@ -247,7 +247,7 @@ public static class MqttEncoder
     public static void EncodeUnsubAck(UnsubAckPacket packet, IBufferWriter<byte> writer)
     {
         Span<byte> body = stackalloc byte[2];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(body, packet.PacketId);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(body, packet.PacketId.Value);
         WritePacket(PacketType.UnsubAck, 0x00, body, writer);
     }
 

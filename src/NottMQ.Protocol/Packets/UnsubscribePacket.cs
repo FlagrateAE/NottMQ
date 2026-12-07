@@ -9,8 +9,8 @@ public record UnsubscribePacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.Unsubscribe;
 
-    public ushort PacketId { get; init; }
-    public IReadOnlyList<string> Topics { get; init; } = Array.Empty<string>();
+    public PacketId PacketId { get; init; }
+    public IReadOnlyList<TopicFilter> Topics { get; init; } = Array.Empty<TopicFilter>();
 
     public virtual bool Equals(UnsubscribePacket? other)
     {

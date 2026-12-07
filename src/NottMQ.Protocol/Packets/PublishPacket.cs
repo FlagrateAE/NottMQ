@@ -9,8 +9,8 @@ public record PublishPacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.Publish;
 
-    public string Topic { get; init; } = string.Empty;
-    public ushort? PacketId { get; init; }
+    public required TopicName Topic { get; init; }
+    public PacketId? PacketId { get; init; }
     public MqttQoS QualityOfService { get; init; } = MqttQoS.AtMostOnce;
     public bool Duplicate { get; init; }
     public bool Retain { get; init; }

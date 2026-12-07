@@ -37,9 +37,9 @@ public static class MqttPacketGenerators
                   from payloadBytes in Gen.ListOf(ByteGen, payloadLength)
                   select new PublishPacket
                   {
-                      Topic = topic,
+                      Topic = TopicName.Parse(topic),
                       QualityOfService = qos,
-                      PacketId = qos == MqttQoS.AtMostOnce ? null : packetId,
+                      PacketId = qos == MqttQoS.AtMostOnce ? null : PacketId.Parse(packetId),
                       Duplicate = qos == MqttQoS.AtMostOnce ? false : dup,
                       Retain = retain,
                       Payload = payloadBytes.ToArray()
@@ -90,7 +90,7 @@ public static class MqttPacketGenerators
 
     public static Arbitrary<PubAckPacket> PubAckPackets()
     {
-        var gen = from packetId in Gen.Choose(1, (int)ushort.MaxValue).Select(x => (ushort)x)
+        var gen = from packetId in Gen.Choose(1, (int)ushort.MaxValue).Select(x => PacketId.Parse((ushort)x))
                   select new PubAckPacket { PacketId = packetId };
 
         return Arb.From(gen);
@@ -100,9 +100,9 @@ public static class MqttPacketGenerators
     {
         var topicSubGen = from topic in ValidTopicGen
                           from qos in Gen.Elements(MqttQoS.AtMostOnce, MqttQoS.AtLeastOnce)
-                          select new TopicSubscription(topic, qos);
+                          select new TopicSubscription(TopicFilter.Parse(topic), qos);
 
-        var gen = from packetId in Gen.Choose(1, (int)ushort.MaxValue).Select(x => (ushort)x)
+        var gen = from packetId in Gen.Choose(1, (int)ushort.MaxValue).Select(x => PacketId.Parse((ushort)x))
                   from count in Gen.Choose(1, 4)
                   from subs in Gen.ListOf(topicSubGen, count)
                   select new SubscribePacket
@@ -121,7 +121,7 @@ public static class MqttPacketGenerators
             SubscribeReturnCode.SuccessQoS1,
             SubscribeReturnCode.Failure);
 
-        var gen = from packetId in Gen.Choose(1, (int)ushort.MaxValue).Select(x => (ushort)x)
+        var gen = from packetId in Gen.Choose(1, (int)ushort.MaxValue).Select(x => PacketId.Parse((ushort)x))
                   from count in Gen.Choose(1, 4)
                   from codes in Gen.ListOf(returnCodeGen, count)
                   select new SubAckPacket
@@ -135,13 +135,13 @@ public static class MqttPacketGenerators
 
     public static Arbitrary<UnsubscribePacket> UnsubscribePackets()
     {
-        var gen = from packetId in Gen.Choose(1, (int)ushort.MaxValue).Select(x => (ushort)x)
+        var gen = from packetId in Gen.Choose(1, (int)ushort.MaxValue).Select(x => PacketId.Parse((ushort)x))
                   from count in Gen.Choose(1, 4)
                   from topics in Gen.ListOf(ValidTopicGen, count)
                   select new UnsubscribePacket
                   {
                       PacketId = packetId,
-                      Topics = topics.ToList()
+                      Topics = topics.Select(TopicFilter.Parse).ToList()
                   };
 
         return Arb.From(gen);
@@ -149,7 +149,7 @@ public static class MqttPacketGenerators
 
     public static Arbitrary<UnsubAckPacket> UnsubAckPackets()
     {
-        var gen = from packetId in Gen.Choose(1, (int)ushort.MaxValue).Select(x => (ushort)x)
+        var gen = from packetId in Gen.Choose(1, (int)ushort.MaxValue).Select(x => PacketId.Parse((ushort)x))
                   select new UnsubAckPacket { PacketId = packetId };
 
         return Arb.From(gen);

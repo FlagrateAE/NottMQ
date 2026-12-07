@@ -9,7 +9,7 @@ public record SubscribePacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.Subscribe;
 
-    public ushort PacketId { get; init; }
+    public PacketId PacketId { get; init; }
     public IReadOnlyList<TopicSubscription> Subscriptions { get; init; } = Array.Empty<TopicSubscription>();
 
     public virtual bool Equals(SubscribePacket? other)

@@ -97,27 +97,9 @@ public class SpecConformanceTests
     [InlineData("a/+/c")]
     public void Publish_WithWildcardsInTopic_ThrowsProtocolException(string invalidTopic)
     {
-        var publish = new PublishPacket
-        {
-            Topic = "sensor/temp",
-            QualityOfService = MqttQoS.AtMostOnce
-        };
-
-        var writer = new ArrayBufferWriter<byte>();
-        MqttEncoder.EncodePublish(publish, writer);
-
-        // Replace topic in bytes
-        var customPublish = new PublishPacket
-        {
-            Topic = invalidTopic,
-            QualityOfService = MqttQoS.AtMostOnce
-        };
-
-        // We can manually craft bytes or construct
         var customWriter = new ArrayBufferWriter<byte>();
-        // Write fixed header
         customWriter.Write(new byte[] { 0x30 });
-        // Body writer
+
         var bodyWriter = new ArrayBufferWriter<byte>();
         MqttPrimitives.WriteString(bodyWriter, invalidTopic);
         MqttRemainingLength.Write(customWriter, bodyWriter.WrittenCount);

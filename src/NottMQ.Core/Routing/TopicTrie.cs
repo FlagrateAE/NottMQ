@@ -10,7 +10,7 @@ public sealed class TopicTrie : IDisposable
 {
     private readonly ReaderWriterLockSlim _lock = new(LockRecursionPolicy.NoRecursion);
     private readonly TopicTrieNode _root = new();
-    private readonly Dictionary<string, HashSet<string>> _clientFilters = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<TopicFilter>> _clientFilters = new(StringComparer.Ordinal);
 
     private int _nodeCount = 1; // Includes root node.
     private int _subscriptionCount;
@@ -49,31 +49,27 @@ public sealed class TopicTrie : IDisposable
     }
 
     /// <summary>
-    /// Registers or updates a client subscription for the specified topic filter.
-    /// Returns <c>false</c> if the topic filter violates OASIS MQTT v3.1.1 §4.7 syntax.
+    /// Registers or updates a client subscription for the specified validated topic filter.
+    /// Returns <c>true</c> if a new subscription was added, or <c>false</c> if an existing subscription's QoS was updated.
     /// </summary>
-    public bool TrySubscribe(string clientId, string topicFilter, MqttQoS qos)
+    public bool Subscribe(string clientId, TopicFilter topicFilter, MqttQoS qos)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        ArgumentNullException.ThrowIfNull(topicFilter);
 
         if (qos is < MqttQoS.AtMostOnce or > MqttQoS.ExactlyOnce)
         {
             throw new ArgumentOutOfRangeException(nameof(qos), qos, "Invalid MQTT QoS level.");
         }
 
-        if (!TopicValidator.IsValidTopicFilter(topicFilter))
-        {
-            return false;
-        }
-
-        string[] levels = TopicValidator.SplitLevels(topicFilter);
+        IReadOnlyList<string> levels = topicFilter.Levels;
 
         _lock.EnterWriteLock();
         try
         {
             TopicTrieNode current = _root;
 
-            foreach (var level in levels)
+            foreach (string level in levels)
             {
                 if (level == "#")
                 {
@@ -107,20 +103,21 @@ public sealed class TopicTrie : IDisposable
                 }
             }
 
-            if (current.AddOrUpdateSubscriber(clientId, qos))
+            bool added = current.AddOrUpdateSubscriber(clientId, qos);
+            if (added)
             {
                 _subscriptionCount++;
 
-                if (!_clientFilters.TryGetValue(clientId, out HashSet<string>? filters))
+                if (!_clientFilters.TryGetValue(clientId, out HashSet<TopicFilter>? filters))
                 {
-                    filters = new HashSet<string>(StringComparer.Ordinal);
+                    filters = new HashSet<TopicFilter>();
                     _clientFilters[clientId] = filters;
                 }
 
                 filters.Add(topicFilter);
             }
 
-            return true;
+            return added;
         }
         finally
         {
@@ -129,17 +126,13 @@ public sealed class TopicTrie : IDisposable
     }
 
     /// <summary>
-    /// Removes a client subscription for the specified topic filter and prunes empty trie nodes.
+    /// Removes a client subscription for the specified validated topic filter and prunes empty trie nodes.
     /// Returns <c>true</c> if the subscription existed and was removed.
     /// </summary>
-    public bool Unsubscribe(string clientId, string topicFilter)
+    public bool Unsubscribe(string clientId, TopicFilter topicFilter)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
-
-        if (!TopicValidator.IsValidTopicFilter(topicFilter))
-        {
-            return false;
-        }
+        ArgumentNullException.ThrowIfNull(topicFilter);
 
         _lock.EnterWriteLock();
         try
@@ -149,7 +142,7 @@ public sealed class TopicTrie : IDisposable
                 return false;
             }
 
-            if (_clientFilters.TryGetValue(clientId, out HashSet<string>? filters))
+            if (_clientFilters.TryGetValue(clientId, out HashSet<TopicFilter>? filters))
             {
                 filters.Remove(topicFilter);
                 if (filters.Count == 0)
@@ -177,13 +170,13 @@ public sealed class TopicTrie : IDisposable
         _lock.EnterWriteLock();
         try
         {
-            if (!_clientFilters.Remove(clientId, out HashSet<string>? filters))
+            if (!_clientFilters.Remove(clientId, out HashSet<TopicFilter>? filters))
             {
                 return 0;
             }
 
             int removed = 0;
-            foreach (string topicFilter in filters)
+            foreach (TopicFilter topicFilter in filters)
             {
                 if (UnsubscribeInternal(clientId, topicFilter))
                 {
@@ -200,20 +193,15 @@ public sealed class TopicTrie : IDisposable
     }
 
     /// <summary>
-    /// Finds all clients matching the specified topic name, deduplicating by ClientId
+    /// Finds all clients matching the specified validated topic name, deduplicating by ClientId
     /// with the maximum granted QoS across overlapping subscriptions ([MQTT-3.3.5-1]).
     /// </summary>
-    public IReadOnlyList<TopicMatch> Match(string topicName)
+    public IReadOnlyList<TopicMatch> Match(TopicName topicName)
     {
         ArgumentNullException.ThrowIfNull(topicName);
 
-        if (!TopicValidator.IsValidTopicName(topicName))
-        {
-            return Array.Empty<TopicMatch>();
-        }
-
-        string[] levels = TopicValidator.SplitLevels(topicName);
-        bool isSystemTopic = topicName[0] == '$';
+        IReadOnlyList<string> levels = topicName.Levels;
+        bool isSystemTopic = topicName.IsSystemTopic;
 
         var matched = new Dictionary<string, MqttQoS>(StringComparer.Ordinal);
 
@@ -250,13 +238,13 @@ public sealed class TopicTrie : IDisposable
         }
     }
 
-    private bool UnsubscribeInternal(string clientId, string topicFilter)
+    private bool UnsubscribeInternal(string clientId, TopicFilter topicFilter)
     {
-        string[] levels = TopicValidator.SplitLevels(topicFilter);
-        var path = new List<(TopicTrieNode Parent, string Level, TopicTrieNode Child)>(levels.Length);
+        IReadOnlyList<string> levels = topicFilter.Levels;
+        var path = new List<(TopicTrieNode Parent, string Level, TopicTrieNode Child)>(levels.Count);
         TopicTrieNode current = _root;
 
-        for (int i = 0; i < levels.Length; i++)
+        for (int i = 0; i < levels.Count; i++)
         {
             string level = levels[i];
             TopicTrieNode? next;
@@ -333,7 +321,7 @@ public sealed class TopicTrie : IDisposable
 
     private static void MatchRecursive(
         TopicTrieNode node,
-        string[] levels,
+        IReadOnlyList<string> levels,
         int depth,
         bool isSystemTopic,
         Dictionary<string, MqttQoS> matched)
@@ -346,7 +334,7 @@ public sealed class TopicTrie : IDisposable
             CollectSubscribers(node.MultiLevelWildcard, matched);
         }
 
-        if (depth == levels.Length)
+        if (depth == levels.Count)
         {
             CollectSubscribers(node, matched);
             return;

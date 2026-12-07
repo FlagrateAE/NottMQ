@@ -67,7 +67,7 @@ public class PacketEncoderDecoderTests
     {
         var original = new PublishPacket
         {
-            Topic = "sensors/temperature",
+            Topic = TopicName.Parse("sensors/temperature"),
             QualityOfService = MqttQoS.AtMostOnce,
             Duplicate = false,
             Retain = true,
@@ -83,8 +83,8 @@ public class PacketEncoderDecoderTests
     {
         var original = new PublishPacket
         {
-            Topic = "sensors/temperature",
-            PacketId = 42,
+            Topic = TopicName.Parse("sensors/temperature"),
+            PacketId = PacketId.Parse(42),
             QualityOfService = MqttQoS.AtLeastOnce,
             Duplicate = true,
             Retain = false,
@@ -100,7 +100,7 @@ public class PacketEncoderDecoderTests
     {
         var original = new PublishPacket
         {
-            Topic = "sensors/ping",
+            Topic = TopicName.Parse("sensors/ping"),
             QualityOfService = MqttQoS.AtMostOnce,
             Payload = ReadOnlyMemory<byte>.Empty
         };
@@ -112,7 +112,7 @@ public class PacketEncoderDecoderTests
     [Fact]
     public void PubAckPacket_Roundtrip_Matches()
     {
-        var original = new PubAckPacket { PacketId = 1234 };
+        var original = new PubAckPacket { PacketId = PacketId.Parse(1234) };
 
         var decoded = Roundtrip(original);
         decoded.Should().Be(original);
@@ -123,11 +123,11 @@ public class PacketEncoderDecoderTests
     {
         var original = new SubscribePacket
         {
-            PacketId = 101,
+            PacketId = PacketId.Parse(101),
             Subscriptions = new List<TopicSubscription>
             {
-                new("home/livingroom/temp", MqttQoS.AtLeastOnce),
-                new("home/bedroom/+", MqttQoS.AtMostOnce)
+                new(TopicFilter.Parse("home/livingroom/temp"), MqttQoS.AtLeastOnce),
+                new(TopicFilter.Parse("home/bedroom/+"), MqttQoS.AtMostOnce)
             }
         };
 
@@ -140,7 +140,7 @@ public class PacketEncoderDecoderTests
     {
         var original = new SubAckPacket
         {
-            PacketId = 101,
+            PacketId = PacketId.Parse(101),
             ReturnCodes = new List<SubscribeReturnCode>
             {
                 SubscribeReturnCode.SuccessQoS1,
@@ -158,8 +158,8 @@ public class PacketEncoderDecoderTests
     {
         var original = new UnsubscribePacket
         {
-            PacketId = 55,
-            Topics = new List<string> { "sensor/temp", "sensor/humidity" }
+            PacketId = PacketId.Parse(55),
+            Topics = new List<TopicFilter> { TopicFilter.Parse("sensor/temp"), TopicFilter.Parse("sensor/humidity") }
         };
 
         var decoded = Roundtrip(original);
@@ -169,7 +169,7 @@ public class PacketEncoderDecoderTests
     [Fact]
     public void UnsubAckPacket_Roundtrip_Matches()
     {
-        var original = new UnsubAckPacket { PacketId = 55 };
+        var original = new UnsubAckPacket { PacketId = PacketId.Parse(55) };
 
         var decoded = Roundtrip(original);
         decoded.Should().Be(original);

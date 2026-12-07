@@ -9,5 +9,5 @@ public record UnsubAckPacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.UnsubAck;
 
-    public ushort PacketId { get; init; }
+    public PacketId PacketId { get; init; }
 }
