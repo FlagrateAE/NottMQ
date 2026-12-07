@@ -7,10 +7,37 @@ namespace NottMQ.Core.Configuration;
 /// </summary>
 public sealed class BrokerOptions
 {
+    /// <summary>
+    /// IP address to bind the TCP listener to. Defaults to <see cref="IPAddress.Any"/>.
+    /// </summary>
     public IPAddress Host { get; set; } = IPAddress.Any;
+
+    /// <summary>
+    /// TCP port to listen on (0 selects an ephemeral port). Defaults to 1883.
+    /// </summary>
     public int Port { get; set; } = 1883;
+
+    /// <summary>
+    /// Maximum allowed total size of a single MQTT control packet in bytes (fixed header + remaining length).
+    /// Non-positive values disable the limit. Defaults to 1,048,576 bytes (1 MiB).
+    /// </summary>
     public int MaxPacketSize { get; set; } = 1_048_576;
+
+    /// <summary>
+    /// Multiplier applied to the client's KeepAlive interval (in seconds) before closing an idle connection.
+    /// Defaults to 1.5 per OASIS MQTT v3.1.1 section 3.1.2.10.
+    /// </summary>
     public double KeepAliveMultiplier { get; set; } = 1.5;
+
+    /// <summary>
+    /// Maximum time allowed after TCP connect for the client to send a valid CONNECT packet.
+    /// Defaults to 10 seconds.
+    /// </summary>
     public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Interval at which the keep-alive watchdog checks whether a connected session has expired.
+    /// Defaults to 250 milliseconds.
+    /// </summary>
     public TimeSpan KeepAliveCheckInterval { get; set; } = TimeSpan.FromMilliseconds(250);
 }

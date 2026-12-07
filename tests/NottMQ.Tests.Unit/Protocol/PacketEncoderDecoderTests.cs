@@ -31,18 +31,17 @@ public class PacketEncoderDecoderTests
     {
         var original = new ConnectPacket
         {
-            ProtocolName = "MQTT",
-            ProtocolLevel = 4,
+            ProtocolName = MqttProtocolConstants.ProtocolName,
+            ProtocolLevel = MqttProtocolConstants.ProtocolLevel,
             CleanSession = true,
             KeepAliveSeconds = 30,
             ClientId = "client-12345",
-            Username = "admin",
-            Password = "secret-password",
-            HasWill = true,
-            WillQoS = MqttQoS.AtLeastOnce,
-            WillRetain = false,
-            WillTopic = "status/will",
-            WillMessage = Encoding.UTF8.GetBytes("offline")
+            Credentials = new MqttCredentials("admin", Encoding.UTF8.GetBytes("secret-password")),
+            Will = new MqttWill(
+                TopicName.Parse("status/will"),
+                Encoding.UTF8.GetBytes("offline"),
+                MqttQoS.AtLeastOnce,
+                Retain: false)
         };
 
         var decoded = Roundtrip(original);
@@ -65,14 +64,10 @@ public class PacketEncoderDecoderTests
     [Fact]
     public void PublishPacket_QoS0_Roundtrip_Matches()
     {
-        var original = new PublishPacket
-        {
-            Topic = "sensors/temperature",
-            QualityOfService = MqttQoS.AtMostOnce,
-            Duplicate = false,
-            Retain = true,
-            Payload = Encoding.UTF8.GetBytes("24.5C")
-        };
+        var original = PublishPacket.CreateQoS0(
+            TopicName.Parse("sensors/temperature"),
+            Encoding.UTF8.GetBytes("24.5C"),
+            retain: true);
 
         var decoded = Roundtrip(original);
         decoded.Should().Be(original);
@@ -81,15 +76,12 @@ public class PacketEncoderDecoderTests
     [Fact]
     public void PublishPacket_QoS1_Roundtrip_Matches()
     {
-        var original = new PublishPacket
-        {
-            Topic = "sensors/temperature",
-            PacketId = 42,
-            QualityOfService = MqttQoS.AtLeastOnce,
-            Duplicate = true,
-            Retain = false,
-            Payload = Encoding.UTF8.GetBytes("25.0C")
-        };
+        var original = PublishPacket.CreateQoS1(
+            TopicName.Parse("sensors/temperature"),
+            PacketId.Parse(42),
+            Encoding.UTF8.GetBytes("25.0C"),
+            duplicate: true,
+            retain: false);
 
         var decoded = Roundtrip(original);
         decoded.Should().Be(original);
@@ -98,12 +90,7 @@ public class PacketEncoderDecoderTests
     [Fact]
     public void PublishPacket_EmptyPayload_Roundtrip_Matches()
     {
-        var original = new PublishPacket
-        {
-            Topic = "sensors/ping",
-            QualityOfService = MqttQoS.AtMostOnce,
-            Payload = ReadOnlyMemory<byte>.Empty
-        };
+        var original = PublishPacket.CreateQoS0(TopicName.Parse("sensors/ping"));
 
         var decoded = Roundtrip(original);
         decoded.Should().Be(original);
@@ -112,7 +99,7 @@ public class PacketEncoderDecoderTests
     [Fact]
     public void PubAckPacket_Roundtrip_Matches()
     {
-        var original = new PubAckPacket { PacketId = 1234 };
+        var original = new PubAckPacket { PacketId = PacketId.Parse(1234) };
 
         var decoded = Roundtrip(original);
         decoded.Should().Be(original);
@@ -123,11 +110,11 @@ public class PacketEncoderDecoderTests
     {
         var original = new SubscribePacket
         {
-            PacketId = 101,
+            PacketId = PacketId.Parse(101),
             Subscriptions = new List<TopicSubscription>
             {
-                new("home/livingroom/temp", MqttQoS.AtLeastOnce),
-                new("home/bedroom/+", MqttQoS.AtMostOnce)
+                new(TopicFilter.Parse("home/livingroom/temp"), MqttQoS.AtLeastOnce),
+                new(TopicFilter.Parse("home/bedroom/+"), MqttQoS.AtMostOnce)
             }
         };
 
@@ -140,7 +127,7 @@ public class PacketEncoderDecoderTests
     {
         var original = new SubAckPacket
         {
-            PacketId = 101,
+            PacketId = PacketId.Parse(101),
             ReturnCodes = new List<SubscribeReturnCode>
             {
                 SubscribeReturnCode.SuccessQoS1,
@@ -158,8 +145,8 @@ public class PacketEncoderDecoderTests
     {
         var original = new UnsubscribePacket
         {
-            PacketId = 55,
-            Topics = new List<string> { "sensor/temp", "sensor/humidity" }
+            PacketId = PacketId.Parse(55),
+            Topics = new List<TopicFilter> { TopicFilter.Parse("sensor/temp"), TopicFilter.Parse("sensor/humidity") }
         };
 
         var decoded = Roundtrip(original);
@@ -169,7 +156,7 @@ public class PacketEncoderDecoderTests
     [Fact]
     public void UnsubAckPacket_Roundtrip_Matches()
     {
-        var original = new UnsubAckPacket { PacketId = 55 };
+        var original = new UnsubAckPacket { PacketId = PacketId.Parse(55) };
 
         var decoded = Roundtrip(original);
         decoded.Should().Be(original);
@@ -194,5 +181,59 @@ public class PacketEncoderDecoderTests
     {
         var decoded = Roundtrip(DisconnectPacket.Instance);
         decoded.Should().Be(DisconnectPacket.Instance);
+    }
+
+    [Fact]
+    public void Decode_PublishWithTwoByteRemainingLength_ReadsTopicAndWholePayload()
+    {
+        byte[] payload = Enumerable.Range(0, 200).Select(i => (byte)i).ToArray();
+        // body = topic "t" (2 + 1 bytes) + 200 payload bytes = 203 = 0xCB 0x01
+        byte[] bytes = [0x30, 0xCB, 0x01, 0x00, 0x01, (byte)'t', .. payload];
+        var sequence = new ReadOnlySequence<byte>(bytes);
+
+        MqttDecoder.TryDecode(ref sequence, out MqttPacket? decoded).Should().BeTrue();
+
+        PublishPacket publish = decoded.Should().BeOfType<PublishPacket>().Which;
+        publish.Topic.Value.Should().Be("t");
+        publish.QualityOfService.Should().Be(MqttQoS.AtMostOnce);
+        publish.Payload.ToArray().Should().Equal(payload);
+        sequence.Length.Should().Be(0);
+    }
+
+    [Fact]
+    public void Encode_KnownAnswerBytes_MatchOasisWireFormat()
+    {
+        var connAck = new ConnAckPacket { SessionPresent = true, ReturnCode = ConnectReturnCode.Accepted };
+        EncodeToBytes(connAck).Should().Equal(0x20, 0x02, 0x01, 0x00);
+
+        var pubAck = new PubAckPacket { PacketId = PacketId.Parse(0x1234) };
+        EncodeToBytes(pubAck).Should().Equal(0x40, 0x02, 0x12, 0x34);
+
+        var unsubAck = new UnsubAckPacket { PacketId = PacketId.Parse(0x000A) };
+        EncodeToBytes(unsubAck).Should().Equal(0xB0, 0x02, 0x00, 0x0A);
+
+        EncodeToBytes(PingReqPacket.Instance).Should().Equal(0xC0, 0x00);
+        EncodeToBytes(PingRespPacket.Instance).Should().Equal(0xD0, 0x00);
+        EncodeToBytes(DisconnectPacket.Instance).Should().Equal(0xE0, 0x00);
+    }
+
+    [Fact]
+    public void TryDecode_PacketExceedsMaxPacketSize_ThrowsImmediatelyAtHeader()
+    {
+        // Fixed header declaring 268,435,455-byte Remaining Length without any body bytes.
+        byte[] headerOnly = [0x30, 0xFF, 0xFF, 0xFF, 0x7F];
+        var seq = new ReadOnlySequence<byte>(headerOnly);
+
+        Action act = () => MqttDecoder.TryDecode(seq, out _, out _, out _, maxPacketSize: 1024);
+
+        act.Should().Throw<NottMQ.Protocol.Exceptions.MqttProtocolException>()
+            .WithMessage("*exceeds maximum allowed*");
+    }
+
+    private static byte[] EncodeToBytes(MqttPacket packet)
+    {
+        var writer = new ArrayBufferWriter<byte>();
+        MqttEncoder.Encode(packet, writer);
+        return writer.WrittenSpan.ToArray();
     }
 }

@@ -10,4 +10,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="NottMQ.Tests.Unit" />
+    <InternalsVisibleTo Include="NottMQ.Tests.Stress" />
+  </ItemGroup>
+
 </Project>

@@ -97,27 +97,9 @@ public class SpecConformanceTests
     [InlineData("a/+/c")]
     public void Publish_WithWildcardsInTopic_ThrowsProtocolException(string invalidTopic)
     {
-        var publish = new PublishPacket
-        {
-            Topic = "sensor/temp",
-            QualityOfService = MqttQoS.AtMostOnce
-        };
-
-        var writer = new ArrayBufferWriter<byte>();
-        MqttEncoder.EncodePublish(publish, writer);
-
-        // Replace topic in bytes
-        var customPublish = new PublishPacket
-        {
-            Topic = invalidTopic,
-            QualityOfService = MqttQoS.AtMostOnce
-        };
-
-        // We can manually craft bytes or construct
         var customWriter = new ArrayBufferWriter<byte>();
-        // Write fixed header
         customWriter.Write(new byte[] { 0x30 });
-        // Body writer
+
         var bodyWriter = new ArrayBufferWriter<byte>();
         MqttPrimitives.WriteString(bodyWriter, invalidTopic);
         MqttRemainingLength.Write(customWriter, bodyWriter.WrittenCount);
@@ -188,5 +170,89 @@ public class SpecConformanceTests
 
         act.Should().Throw<MqttProtocolException>()
             .WithMessage("*[MQTT-3.2.2-2]*");
+    }
+
+    public static TheoryData<string, byte[]> InvalidWirePackets => new()
+    {
+        // Reserved packet types 0 and 15
+        { "Reserved type 0", [0x00, 0x00] },
+        { "Reserved type 15", [0xF0, 0x00] },
+        // Overlong Remaining Length
+        { "Overlong Remaining Length", [0xC0, 0x80, 0x00] },
+        // Trailing bytes (Bug 4)
+        { "PINGREQ with trailing bytes", [0xC0, 0x02, 0x00, 0x00] },
+        { "DISCONNECT with trailing bytes", [0xE0, 0x01, 0x00] },
+        { "PUBACK with trailing bytes", [0x40, 0x03, 0x00, 0x01, 0xFF] },
+        { "CONNACK with trailing bytes", [0x20, 0x03, 0x00, 0x00, 0xFF] },
+        { "CONNECT with trailing bytes", [0x10, 0x0E, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x02, 0x00, 0x3C, 0x00, 0x01, (byte)'a', 0x99] },
+        // PacketId == 0 (Bug 5)
+        { "PUBLISH QoS 1 with PacketId 0", [0x32, 0x05, 0x00, 0x01, (byte)'a', 0x00, 0x00] },
+        { "SUBSCRIBE with PacketId 0", [0x82, 0x06, 0x00, 0x00, 0x00, 0x01, (byte)'a', 0x00] },
+        { "UNSUBSCRIBE with PacketId 0", [0xA2, 0x05, 0x00, 0x00, 0x00, 0x01, (byte)'a'] },
+        // Empty Topic Name (Bug 6)
+        { "PUBLISH with empty Topic Name", [0x30, 0x03, 0x00, 0x00, 0x78] },
+        // Invalid filters in SUBSCRIBE / UNSUBSCRIBE
+        { "SUBSCRIBE with invalid filter a/#/b", [0x82, 0x0A, 0x00, 0x01, 0x00, 0x05, (byte)'a', (byte)'/', (byte)'#', (byte)'/', (byte)'b', 0x00] },
+        { "UNSUBSCRIBE with invalid filter a/#/b", [0xA2, 0x09, 0x00, 0x01, 0x00, 0x05, (byte)'a', (byte)'/', (byte)'#', (byte)'/', (byte)'b'] },
+        // SUBSCRIBE reserved QoS bits & QoS 3
+        { "SUBSCRIBE reserved QoS bits", [0x82, 0x06, 0x00, 0x01, 0x00, 0x01, (byte)'a', 0x04] },
+        { "SUBSCRIBE QoS 3", [0x82, 0x06, 0x00, 0x01, 0x00, 0x01, (byte)'a', 0x03] },
+        // Empty SUBSCRIBE / UNSUBSCRIBE / SUBACK
+        { "SUBSCRIBE empty payload", [0x82, 0x02, 0x00, 0x01] },
+        { "UNSUBSCRIBE empty payload", [0xA2, 0x02, 0x00, 0x01] },
+        { "SUBACK empty payload", [0x90, 0x02, 0x00, 0x01] },
+        // CONNACK reserved return code & [MQTT-3.2.2-4]
+        { "CONNACK reserved return code 6", [0x20, 0x02, 0x00, 0x06] },
+        { "CONNACK SessionPresent=1 with non-zero code", [0x20, 0x02, 0x01, 0x02] },
+        // SUBACK invalid return code
+        { "SUBACK invalid return code 0x03", [0x90, 0x03, 0x00, 0x01, 0x03] },
+        // CONNECT rules: protocol name, WillQoS/WillRetain without WillFlag, WillQoS=3
+        { "CONNECT wrong protocol name", [0x10, 0x06, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'I', (byte)'s'] },
+        { "CONNECT WillQoS=1 when WillFlag=0", [0x10, 0x0A, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x0A, 0x00, 0x3C] },
+        { "CONNECT WillQoS=3", [0x10, 0x0A, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x1C, 0x00, 0x3C] },
+        // Ill-formed UTF-8 & U+0000 in ClientId
+        { "CONNECT ill-formed UTF-8 ClientId", [0x10, 0x0E, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x02, 0x00, 0x3C, 0x00, 0x02, 0xFF, 0xFE] },
+        { "CONNECT U+0000 in ClientId", [0x10, 0x0E, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x02, 0x00, 0x3C, 0x00, 0x02, (byte)'a', 0x00] },
+        // Truncated (EOF) bodies
+        { "PUBACK truncated", [0x40, 0x01, 0x00] },
+        { "CONNACK truncated", [0x20, 0x01, 0x00] },
+        { "PUBLISH truncated topic", [0x30, 0x02, 0x00, 0x05] },
+        { "CONNECT truncated header", [0x10, 0x02, 0x00, 0x04] },
+        // QoS 2 PUBLISH (documented deviation)
+        { "PUBLISH QoS 2 rejected", [0x34, 0x05, 0x00, 0x01, (byte)'a', 0x00, 0x01] }
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidWirePackets))]
+    public void Decoder_InvalidWirePacket_ThrowsProtocolExceptionWithoutConsuming(string caseName, byte[] bytes)
+    {
+        var sequence = new ReadOnlySequence<byte>(bytes);
+
+        var act = () => MqttDecoder.TryDecode(ref sequence, out _);
+
+        act.Should().Throw<MqttProtocolException>($"case '{caseName}' must be rejected");
+        sequence.Length.Should().Be(bytes.Length);
+    }
+
+    [Fact]
+    public void Encoder_OversizedWillOrString_ThrowsProtocolException()
+    {
+        var will70k = new ConnectPacket
+        {
+            ClientId = "c1",
+            Will = new MqttWill(TopicName.Parse("t"), new byte[70_000])
+        };
+
+        var writer = new ArrayBufferWriter<byte>();
+        Action encodeWill = () => MqttEncoder.Encode(will70k, writer);
+        encodeWill.Should().Throw<MqttProtocolException>();
+
+        var string65536 = new string('a', ushort.MaxValue + 1);
+        Action writeTooLong = () => MqttPrimitives.WriteString(writer, string65536);
+        writeTooLong.Should().Throw<MqttProtocolException>();
+
+        var loneSurrogate = "a\uD800";
+        Action writeSurrogate = () => MqttPrimitives.WriteString(writer, loneSurrogate);
+        writeSurrogate.Should().Throw<MqttProtocolException>();
     }
 }

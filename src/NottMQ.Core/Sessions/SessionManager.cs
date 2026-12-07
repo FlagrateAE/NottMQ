@@ -1,20 +1,20 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using NottMQ.Core.Abstractions;
 using NottMQ.Protocol.Packets;
 using NottMQ.Protocol.Primitives;
 
 namespace NottMQ.Core.Sessions;
 
-public readonly record struct SessionRegistrationResult(
-    bool Succeeded,
-    ConnectReturnCode ReturnCode,
-    ClientSession? Session)
+public abstract record SessionRegistrationResult
 {
-    public static SessionRegistrationResult Accepted(ClientSession session) =>
-        new(true, ConnectReturnCode.Accepted, session);
+    private protected SessionRegistrationResult()
+    {
+    }
 
-    public static SessionRegistrationResult Rejected(ConnectReturnCode returnCode) =>
-        new(false, returnCode, null);
+    public sealed record Accepted(ClientSession Session) : SessionRegistrationResult;
+
+    public sealed record Rejected(ConnectReturnCode ReturnCode) : SessionRegistrationResult;
 }
 
 /// <summary>
@@ -23,10 +23,16 @@ public readonly record struct SessionRegistrationResult(
 public sealed class SessionManager
 {
     private readonly ConcurrentDictionary<string, ClientSession> _sessions = new(StringComparer.Ordinal);
+    private readonly TimeProvider _timeProvider;
+
+    public SessionManager(TimeProvider? timeProvider = null)
+    {
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
 
     public int ActiveSessionCount => _sessions.Count;
 
-    public bool TryGetSession(string clientId, out ClientSession? session) =>
+    public bool TryGetSession(string clientId, [NotNullWhen(true)] out ClientSession? session) =>
         _sessions.TryGetValue(clientId, out session);
 
     public async ValueTask<SessionRegistrationResult> TryRegisterSessionAsync(
@@ -44,14 +50,19 @@ public sealed class SessionManager
             if (!connect.CleanSession)
             {
                 // [MQTT-3.1.3-8]
-                return SessionRegistrationResult.Rejected(ConnectReturnCode.IdentifierRejected);
+                return new SessionRegistrationResult.Rejected(ConnectReturnCode.IdentifierRejected);
             }
 
             // [MQTT-3.1.3-6], [MQTT-3.1.3-7]
             clientId = $"nottmq-{Guid.NewGuid():N}";
         }
 
-        var newSession = new ClientSession(clientId, connect.CleanSession, connect.KeepAliveSeconds, connection);
+        var newSession = new ClientSession(
+            clientId,
+            connect.CleanSession,
+            connect.KeepAliveSeconds,
+            connection,
+            timeProvider: _timeProvider);
 
         while (true)
         {
@@ -69,7 +80,7 @@ public sealed class SessionManager
 
             if (_sessions.TryAdd(clientId, newSession))
             {
-                return SessionRegistrationResult.Accepted(newSession);
+                return new SessionRegistrationResult.Accepted(newSession);
             }
         }
     }

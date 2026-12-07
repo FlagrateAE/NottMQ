@@ -163,6 +163,113 @@ public class ConnectLifecycleTests
         bytesRead.Should().Be(0);
     }
 
+    // Hypothesis test H1: [MQTT-3.1.2-2] unsupported Protocol Level gets CONNACK 0x01, then close.
+    [Fact]
+    public async Task Connect_UnsupportedProtocolLevel_RespondsWithConnAck0x01ThenCloses()
+    {
+        await using var broker = new NottMQBroker(new BrokerOptions { Host = IPAddress.Loopback, Port = 0 });
+        await broker.StartAsync();
+
+        using var rawClient = new TcpClient();
+        await rawClient.ConnectAsync(IPAddress.Loopback, broker.Port);
+        await using NetworkStream stream = rawClient.GetStream();
+
+        byte[] connect =
+        [
+            0x10, 0x0E, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T',
+            0x03, 0x02, 0x00, 0x3C, 0x00, 0x02, (byte)'h', (byte)'1'
+        ];
+        await stream.WriteAsync(connect);
+        await stream.FlushAsync();
+
+        using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        byte[] reply = new byte[8];
+        int total = 0;
+        while (true)
+        {
+            int read = await stream.ReadAsync(reply.AsMemory(total), readCts.Token);
+            if (read == 0) break;
+            total += read;
+        }
+
+        reply[..total].Should().Equal(0x20, 0x02, 0x00, 0x01);
+    }
+
+    // Hypothesis test H2: OASIS 3.1.3.5 binary Password is accepted.
+    [Fact]
+    public async Task Connect_BinaryPassword_IsAccepted()
+    {
+        await using var broker = new NottMQBroker(new BrokerOptions { Host = IPAddress.Loopback, Port = 0 });
+        await broker.StartAsync();
+
+        var factory = new MqttClientFactory();
+        using var client = factory.CreateMqttClient();
+        var options = new MqttClientOptionsBuilder()
+            .WithTcpServer("127.0.0.1", broker.Port)
+            .WithProtocolVersion(MqttProtocolVersion.V311)
+            .WithClientId("it-binary-password")
+            .WithCredentials("device", new byte[] { 0xFF, 0xFE, 0x00, 0x01 })
+            .Build();
+
+        MqttClientConnectResult result = await client.ConnectAsync(options);
+
+        result.ResultCode.Should().Be(MqttClientConnectResultCode.Success);
+        await client.DisconnectAsync();
+    }
+
+    // Check test for Sabotage 6: two packets arriving in one TCP write are both answered.
+    [Fact]
+    public async Task ConnectAndPingReqInOneWrite_BothAreAnswered()
+    {
+        await using var broker = new NottMQBroker(new BrokerOptions { Host = IPAddress.Loopback, Port = 0 });
+        await broker.StartAsync();
+
+        using var rawClient = new TcpClient();
+        await rawClient.ConnectAsync(IPAddress.Loopback, broker.Port);
+        await using NetworkStream stream = rawClient.GetStream();
+
+        byte[] bytes =
+        [
+            0x10, 0x15, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x02, 0x00, 0x3C,
+            0x00, 0x09, (byte)'p', (byte)'i', (byte)'p', (byte)'e', (byte)'l', (byte)'i', (byte)'n', (byte)'e', (byte)'d',
+            0xC0, 0x00
+        ];
+        await stream.WriteAsync(bytes);
+        await stream.FlushAsync();
+
+        byte[] reply = new byte[6];
+        int total = 0;
+        using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (total < reply.Length)
+        {
+            total += await stream.ReadAsync(reply.AsMemory(total), readCts.Token);
+        }
+
+        reply.Should().Equal(0x20, 0x02, 0x00, 0x00, 0xD0, 0x00);
+    }
+
+    // Check test for Sabotage 15: a silent socket is closed after ConnectTimeout.
+    [Fact]
+    public async Task SilentSocket_IsClosedAfterConnectTimeout()
+    {
+        await using var broker = new NottMQBroker(new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0,
+            ConnectTimeout = TimeSpan.FromMilliseconds(300)
+        });
+        await broker.StartAsync();
+
+        using var rawClient = new TcpClient();
+        await rawClient.ConnectAsync(IPAddress.Loopback, broker.Port);
+        await using NetworkStream stream = rawClient.GetStream();
+
+        using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        int bytesRead = await stream.ReadAsync(new byte[1], readCts.Token);
+
+        bytesRead.Should().Be(0);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;

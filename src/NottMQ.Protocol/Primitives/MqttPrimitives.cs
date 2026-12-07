@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using NottMQ.Protocol.Exceptions;
 
@@ -50,7 +51,16 @@ public static class MqttPrimitives
             throw new MqttProtocolException("[MQTT-1.5.3-2] UTF-8 strings must not contain the null character U+0000.");
         }
 
-        int byteCount = Utf8Encoding.GetByteCount(value);
+        int byteCount;
+        try
+        {
+            byteCount = Utf8Encoding.GetByteCount(value);
+        }
+        catch (EncoderFallbackException ex)
+        {
+            throw new MqttProtocolException("[MQTT-1.5.3-1] String contains invalid UTF-16 surrogates.", ex);
+        }
+
         if (byteCount > ushort.MaxValue)
         {
             throw new MqttProtocolException(
@@ -66,13 +76,30 @@ public static class MqttPrimitives
     }
 
     /// <summary>
+    /// Writes a binary payload prefixed with a two-byte Big-Endian length (OASIS section 3.1.3.4 / 3.1.3.5).
+    /// </summary>
+    public static void WriteBinary(IBufferWriter<byte> writer, ReadOnlySpan<byte> data)
+    {
+        if (data.Length > ushort.MaxValue)
+        {
+            throw new MqttProtocolException(
+                $"Binary field length {data.Length} exceeds maximum allowed {ushort.MaxValue}.");
+        }
+
+        WriteUInt16(writer, (ushort)data.Length);
+        if (!data.IsEmpty)
+        {
+            writer.Write(data);
+        }
+    }
+
+    /// <summary>
     /// Attempts to read a UTF-8 encoded string prefixed with a two-byte Big-Endian length (OASIS section 1.5.3).
     /// </summary>
-    public static bool TryReadString(ref SequenceReader<byte> reader, out string? value)
+    public static bool TryReadString(ref SequenceReader<byte> reader, [NotNullWhen(true)] out string? value)
     {
         if (!TryReadUInt16(ref reader, out ushort length))
         {
-            reader.Rewind(reader.Consumed - reader.Consumed); // keep initial
             value = null;
             return false;
         }

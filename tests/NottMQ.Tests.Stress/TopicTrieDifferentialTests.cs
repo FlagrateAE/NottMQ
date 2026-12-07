@@ -91,17 +91,31 @@ public class TopicTrieDifferentialTests
                 string filter = TopicFilters[rng.Next(TopicFilters.Length)];
                 MqttQoS qos = QoSLevels[rng.Next(QoSLevels.Length)];
 
-                bool trieResult = trie.TrySubscribe(client, filter, qos);
                 bool oracleResult = oracle.TrySubscribe(client, filter, qos);
-                trieResult.Should().Be(oracleResult, $"step {step}: subscribe {client} -> {filter}");
+                if (TopicFilter.TryCreate(filter, out TopicFilter? validFilter))
+                {
+                    trie.Subscribe(client, validFilter, qos);
+                    oracleResult.Should().BeTrue($"step {step}: valid filter {filter}");
+                }
+                else
+                {
+                    oracleResult.Should().BeFalse($"step {step}: invalid filter {filter}");
+                }
             }
             else if (roll < 70)
             {
                 string filter = TopicFilters[rng.Next(TopicFilters.Length)];
 
-                bool trieResult = trie.Unsubscribe(client, filter);
                 bool oracleResult = oracle.Unsubscribe(client, filter);
-                trieResult.Should().Be(oracleResult, $"step {step}: unsubscribe {client} -> {filter}");
+                if (TopicFilter.TryCreate(filter, out TopicFilter? validFilter))
+                {
+                    bool trieResult = trie.Unsubscribe(client, validFilter);
+                    trieResult.Should().Be(oracleResult, $"step {step}: unsubscribe {client} -> {filter}");
+                }
+                else
+                {
+                    oracleResult.Should().BeFalse($"step {step}: invalid filter {filter}");
+                }
             }
             else if (roll < 75)
             {
@@ -112,7 +126,7 @@ public class TopicTrieDifferentialTests
             else
             {
                 string topic = PublishTopics[rng.Next(PublishTopics.Length)];
-                IReadOnlyList<TopicMatch> actual = trie.Match(topic);
+                IReadOnlyList<TopicMatch> actual = trie.Match(TopicName.Parse(topic));
                 IReadOnlyList<TopicMatch> expected = oracle.Match(topic);
 
                 actual.Should().BeEquivalentTo(expected, $"step {step}: match '{topic}'");
@@ -125,7 +139,7 @@ public class TopicTrieDifferentialTests
         // Full corpus verification after randomized mutations.
         foreach (string topic in PublishTopics)
         {
-            trie.Match(topic).Should().BeEquivalentTo(oracle.Match(topic), $"final corpus check for '{topic}'");
+            trie.Match(TopicName.Parse(topic)).Should().BeEquivalentTo(oracle.Match(topic), $"final corpus check for '{topic}'");
         }
 
         // Unsubscribing every client must completely prune the trie back to root only.

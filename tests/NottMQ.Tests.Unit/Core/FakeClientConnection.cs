@@ -18,6 +18,11 @@ internal sealed class FakeClientConnection : IClientConnection
 
     public ValueTask SendAsync(MqttPacket packet, CancellationToken cancellationToken = default)
     {
+        if (IsClosed)
+        {
+            return ValueTask.CompletedTask;
+        }
+
         SentPackets.Add(packet);
         return ValueTask.CompletedTask;
     }

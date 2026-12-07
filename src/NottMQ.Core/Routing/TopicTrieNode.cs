@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using NottMQ.Protocol.Primitives;
 
 namespace NottMQ.Core.Routing;
@@ -30,7 +31,7 @@ internal sealed class TopicTrieNode
         return child;
     }
 
-    public bool TryGetChild(string segment, out TopicTrieNode? child)
+    public bool TryGetChild(string segment, [NotNullWhen(true)] out TopicTrieNode? child)
     {
         if (Children is null)
         {

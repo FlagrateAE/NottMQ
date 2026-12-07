@@ -87,39 +87,48 @@ public static class MqttEncoder
         bodyWriter.Advance(1);
 
         // Connect Flags
-        byte flags = 0;
-        if (packet.CleanSession) flags |= 0x02;
-        if (packet.HasWill)
+        ConnectFlags flags = ConnectFlags.None;
+        if (packet.CleanSession) flags |= ConnectFlags.CleanSession;
+        if (packet.Will is { } will)
         {
-            flags |= 0x04;
-            flags |= (byte)(((byte)packet.WillQoS & 0x03) << 3);
-            if (packet.WillRetain) flags |= 0x20;
+            if (will.QoS > MqttQoS.ExactlyOnce)
+            {
+                throw new MqttProtocolException($"[MQTT-3.1.2-14] Will QoS MUST NOT be {(int)will.QoS}.");
+            }
+
+            flags |= ConnectFlags.WillFlag;
+            flags |= (ConnectFlags)(((byte)will.QoS & 0x03) << 3);
+            if (will.Retain) flags |= ConnectFlags.WillRetain;
         }
-        if (packet.Password != null) flags |= 0x40;
-        if (packet.Username != null) flags |= 0x80;
+        if (packet.Credentials is { } creds)
+        {
+            flags |= ConnectFlags.UserNameFlag;
+            if (creds.Password is not null)
+            {
+                flags |= ConnectFlags.PasswordFlag;
+            }
+        }
 
         Span<byte> flagSpan = bodyWriter.GetSpan(1);
-        flagSpan[0] = flags;
+        flagSpan[0] = (byte)flags;
         bodyWriter.Advance(1);
 
         MqttPrimitives.WriteUInt16(bodyWriter, packet.KeepAliveSeconds);
 
         // Payload
         MqttPrimitives.WriteString(bodyWriter, packet.ClientId);
-        if (packet.HasWill)
+        if (packet.Will is { } willPayload)
         {
-            MqttPrimitives.WriteString(bodyWriter, packet.WillTopic ?? string.Empty);
-            ReadOnlyMemory<byte> willMsg = packet.WillMessage ?? ReadOnlyMemory<byte>.Empty;
-            MqttPrimitives.WriteUInt16(bodyWriter, (ushort)willMsg.Length);
-            bodyWriter.Write(willMsg.Span);
+            MqttPrimitives.WriteString(bodyWriter, willPayload.Topic.Value);
+            MqttPrimitives.WriteBinary(bodyWriter, willPayload.Message.Span);
         }
-        if (packet.Username != null)
+        if (packet.Credentials is { } credPayload)
         {
-            MqttPrimitives.WriteString(bodyWriter, packet.Username);
-        }
-        if (packet.Password != null)
-        {
-            MqttPrimitives.WriteString(bodyWriter, packet.Password);
+            MqttPrimitives.WriteString(bodyWriter, credPayload.Username);
+            if (credPayload.Password is { } passwordBytes)
+            {
+                MqttPrimitives.WriteBinary(bodyWriter, passwordBytes.Span);
+            }
         }
 
         WritePacket(PacketType.Connect, 0x00, bodyWriter.WrittenSpan, writer);
@@ -127,6 +136,11 @@ public static class MqttEncoder
 
     public static void EncodeConnAck(ConnAckPacket packet, IBufferWriter<byte> writer)
     {
+        if (packet.ReturnCode != ConnectReturnCode.Accepted && packet.SessionPresent)
+        {
+            throw new MqttProtocolException("[MQTT-3.2.2-4] If a server sends a CONNACK packet containing a non-zero return code it MUST set Session Present to 0.");
+        }
+
         Span<byte> body = stackalloc byte[2];
         body[0] = packet.SessionPresent ? (byte)0x01 : (byte)0x00;
         body[1] = (byte)packet.ReturnCode;
@@ -136,35 +150,20 @@ public static class MqttEncoder
 
     public static void EncodePublish(PublishPacket packet, IBufferWriter<byte> writer)
     {
-        if (packet.QualityOfService > MqttQoS.AtLeastOnce)
-        {
-            throw new MqttProtocolException($"QoS {(int)packet.QualityOfService} is not supported.");
-        }
-
-        if (packet.QualityOfService == MqttQoS.AtMostOnce && packet.PacketId.HasValue)
-        {
-            throw new MqttProtocolException("[MQTT-2.3.1-5] Packet Identifier MUST NOT be present in QoS 0 PUBLISH packet.");
-        }
-
-        if (packet.QualityOfService > MqttQoS.AtMostOnce && !packet.PacketId.HasValue)
-        {
-            throw new MqttProtocolException("[MQTT-2.3.1-1] Packet Identifier MUST be present in QoS > 0 PUBLISH packet.");
-        }
-
-        byte flags = 0;
-        if (packet.Duplicate) flags |= 0x08;
-        flags |= (byte)(((byte)packet.QualityOfService & 0x03) << 1);
-        if (packet.Retain) flags |= 0x01;
+        PublishFlags flags = PublishFlags.None;
+        if (packet.Duplicate) flags |= PublishFlags.Duplicate;
+        flags |= (PublishFlags)(((byte)packet.QualityOfService & 0x03) << 1);
+        if (packet.Retain) flags |= PublishFlags.Retain;
 
         var bodyWriter = GetOrCreateBodyWriter();
 
         // Variable Header: Topic Name
-        MqttPrimitives.WriteString(bodyWriter, packet.Topic);
+        MqttPrimitives.WriteString(bodyWriter, packet.Topic.Value);
 
         // Packet Identifier (if QoS > 0)
         if (packet.QualityOfService > MqttQoS.AtMostOnce)
         {
-            MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId!.Value);
+            MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId!.Value.Value);
         }
 
         // Payload
@@ -173,13 +172,13 @@ public static class MqttEncoder
             bodyWriter.Write(packet.Payload.Span);
         }
 
-        WritePacket(PacketType.Publish, flags, bodyWriter.WrittenSpan, writer);
+        WritePacket(PacketType.Publish, (byte)flags, bodyWriter.WrittenSpan, writer);
     }
 
     public static void EncodePubAck(PubAckPacket packet, IBufferWriter<byte> writer)
     {
         Span<byte> body = stackalloc byte[2];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(body, packet.PacketId);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(body, packet.PacketId.Value);
         WritePacket(PacketType.PubAck, 0x00, body, writer);
     }
 
@@ -191,11 +190,11 @@ public static class MqttEncoder
         }
 
         var bodyWriter = GetOrCreateBodyWriter();
-        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId);
+        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId.Value);
 
         foreach (var sub in packet.Subscriptions)
         {
-            MqttPrimitives.WriteString(bodyWriter, sub.TopicFilter);
+            MqttPrimitives.WriteString(bodyWriter, sub.TopicFilter.Value);
             Span<byte> qosSpan = bodyWriter.GetSpan(1);
             qosSpan[0] = (byte)sub.RequestedQoS;
             bodyWriter.Advance(1);
@@ -213,7 +212,7 @@ public static class MqttEncoder
         }
 
         var bodyWriter = GetOrCreateBodyWriter();
-        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId);
+        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId.Value);
 
         foreach (var code in packet.ReturnCodes)
         {
@@ -233,11 +232,11 @@ public static class MqttEncoder
         }
 
         var bodyWriter = GetOrCreateBodyWriter();
-        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId);
+        MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId.Value);
 
         foreach (var topic in packet.Topics)
         {
-            MqttPrimitives.WriteString(bodyWriter, topic);
+            MqttPrimitives.WriteString(bodyWriter, topic.Value);
         }
 
         // [MQTT-3.10.1-1] Reserved flags MUST be 0010 (0x02)
@@ -247,7 +246,7 @@ public static class MqttEncoder
     public static void EncodeUnsubAck(UnsubAckPacket packet, IBufferWriter<byte> writer)
     {
         Span<byte> body = stackalloc byte[2];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(body, packet.PacketId);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(body, packet.PacketId.Value);
         WritePacket(PacketType.UnsubAck, 0x00, body, writer);
     }
 

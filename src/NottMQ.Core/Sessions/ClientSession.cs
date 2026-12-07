@@ -7,6 +7,7 @@ namespace NottMQ.Core.Sessions;
 /// </summary>
 public sealed class ClientSession
 {
+    private readonly TimeProvider _timeProvider;
     private long _lastActivityTicks;
     private int _isCleanDisconnect;
 
@@ -15,17 +16,19 @@ public sealed class ClientSession
         bool cleanSession,
         ushort keepAliveSeconds,
         IClientConnection connection,
-        DateTime? connectedAtUtc = null)
+        DateTime? connectedAtUtc = null,
+        TimeProvider? timeProvider = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentNullException.ThrowIfNull(connection);
 
+        _timeProvider = timeProvider ?? TimeProvider.System;
         ClientId = clientId;
         CleanSession = cleanSession;
         KeepAliveSeconds = keepAliveSeconds;
         Connection = connection;
 
-        DateTime now = connectedAtUtc ?? DateTime.UtcNow;
+        DateTime now = connectedAtUtc ?? _timeProvider.GetUtcNow().UtcDateTime;
         ConnectedAtUtc = now;
         _lastActivityTicks = now.Ticks;
     }
@@ -40,7 +43,7 @@ public sealed class ClientSession
 
     public void Touch()
     {
-        Volatile.Write(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
+        Volatile.Write(ref _lastActivityTicks, _timeProvider.GetUtcNow().UtcDateTime.Ticks);
     }
 
     public void MarkCleanDisconnect()
