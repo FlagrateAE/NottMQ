@@ -16,6 +16,8 @@ public sealed class TopicTrie : IDisposable
     private int _subscriptionCount;
     private int _disposed;
 
+    internal static bool EnableInvariantChecks { get; set; }
+
     public int NodeCount
     {
         get
@@ -117,6 +119,11 @@ public sealed class TopicTrie : IDisposable
                 filters.Add(topicFilter);
             }
 
+            if (EnableInvariantChecks)
+            {
+                CheckInvariants();
+            }
+
             return added;
         }
         finally
@@ -149,6 +156,11 @@ public sealed class TopicTrie : IDisposable
                 {
                     _clientFilters.Remove(clientId);
                 }
+            }
+
+            if (EnableInvariantChecks)
+            {
+                CheckInvariants();
             }
 
             return true;
@@ -184,6 +196,11 @@ public sealed class TopicTrie : IDisposable
                 }
             }
 
+            if (EnableInvariantChecks)
+            {
+                CheckInvariants();
+            }
+
             return removed;
         }
         finally
@@ -208,7 +225,7 @@ public sealed class TopicTrie : IDisposable
         _lock.EnterReadLock();
         try
         {
-            MatchRecursive(_root, levels, 0, isSystemTopic, matched);
+            MatchIterative(_root, levels, isSystemTopic, matched);
         }
         finally
         {
@@ -275,7 +292,7 @@ public sealed class TopicTrie : IDisposable
             }
             else
             {
-                if (!current.TryGetChild(level, out next) || next is null)
+                if (!current.TryGetChild(level, out next))
                 {
                     return false;
                 }
@@ -319,35 +336,129 @@ public sealed class TopicTrie : IDisposable
         return true;
     }
 
-    private static void MatchRecursive(
-        TopicTrieNode node,
+    private static void MatchIterative(
+        TopicTrieNode root,
         IReadOnlyList<string> levels,
-        int depth,
         bool isSystemTopic,
         Dictionary<string, MqttQoS> matched)
     {
-        // [MQTT-4.7.2-1] Filters starting with '+' or '#' MUST NOT match '$' system topics.
-        bool allowWildcard = depth > 0 || !isSystemTopic;
+        var stack = new Stack<(TopicTrieNode Node, int Depth)>();
+        stack.Push((root, 0));
 
-        if (allowWildcard && node.MultiLevelWildcard is not null)
+        while (stack.Count > 0)
         {
-            CollectSubscribers(node.MultiLevelWildcard, matched);
+            (TopicTrieNode node, int depth) = stack.Pop();
+
+            // [MQTT-4.7.2-1] Filters starting with '+' or '#' MUST NOT match '$' system topics.
+            bool allowWildcard = depth > 0 || !isSystemTopic;
+
+            if (allowWildcard && node.MultiLevelWildcard is not null)
+            {
+                CollectSubscribers(node.MultiLevelWildcard, matched);
+            }
+
+            if (depth == levels.Count)
+            {
+                CollectSubscribers(node, matched);
+                continue;
+            }
+
+            if (allowWildcard && node.SingleLevelWildcard is not null)
+            {
+                stack.Push((node.SingleLevelWildcard, depth + 1));
+            }
+
+            if (node.TryGetChild(levels[depth], out TopicTrieNode? exactChild))
+            {
+                stack.Push((exactChild, depth + 1));
+            }
+        }
+    }
+
+    private void CheckInvariants()
+    {
+        int actualNodes = 0;
+        int actualSubscriptions = 0;
+        var actualClientFilters = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        var stack = new Stack<(TopicTrieNode Node, bool IsRoot, string? FilterPath)>();
+        stack.Push((_root, true, null));
+
+        while (stack.Count > 0)
+        {
+            (TopicTrieNode node, bool isRoot, string? filterPath) = stack.Pop();
+            actualNodes++;
+
+            if (!isRoot && node.IsEmpty)
+            {
+                throw new InvalidOperationException($"TopicTrie invariant violated: empty non-root node at '{filterPath}'.");
+            }
+
+            if (node.Subscribers is not null)
+            {
+                if (filterPath is null)
+                {
+                    throw new InvalidOperationException("TopicTrie invariant violated: root node cannot hold subscribers.");
+                }
+
+                actualSubscriptions += node.Subscribers.Count;
+                foreach (string clientId in node.Subscribers.Keys)
+                {
+                    if (!actualClientFilters.TryGetValue(clientId, out HashSet<string>? set))
+                    {
+                        set = new HashSet<string>(StringComparer.Ordinal);
+                        actualClientFilters[clientId] = set;
+                    }
+
+                    set.Add(filterPath);
+                }
+            }
+
+            if (node.MultiLevelWildcard is not null)
+            {
+                string nextPath = filterPath is null ? "#" : $"{filterPath}/#";
+                stack.Push((node.MultiLevelWildcard, false, nextPath));
+            }
+
+            if (node.SingleLevelWildcard is not null)
+            {
+                string nextPath = filterPath is null ? "+" : $"{filterPath}/+";
+                stack.Push((node.SingleLevelWildcard, false, nextPath));
+            }
+
+            if (node.Children is not null)
+            {
+                foreach ((string level, TopicTrieNode child) in node.Children)
+                {
+                    string nextPath = filterPath is null ? level : $"{filterPath}/{level}";
+                    stack.Push((child, false, nextPath));
+                }
+            }
         }
 
-        if (depth == levels.Count)
+        if (actualNodes != _nodeCount)
         {
-            CollectSubscribers(node, matched);
-            return;
+            throw new InvalidOperationException($"TopicTrie invariant violated: _nodeCount={_nodeCount}, actual={actualNodes}.");
         }
 
-        if (node.TryGetChild(levels[depth], out TopicTrieNode? exactChild) && exactChild is not null)
+        if (actualSubscriptions != _subscriptionCount)
         {
-            MatchRecursive(exactChild, levels, depth + 1, isSystemTopic, matched);
+            throw new InvalidOperationException($"TopicTrie invariant violated: _subscriptionCount={_subscriptionCount}, actual={actualSubscriptions}.");
         }
 
-        if (allowWildcard && node.SingleLevelWildcard is not null)
+        if (actualClientFilters.Count != _clientFilters.Count)
         {
-            MatchRecursive(node.SingleLevelWildcard, levels, depth + 1, isSystemTopic, matched);
+            throw new InvalidOperationException($"TopicTrie invariant violated: _clientFilters.Count={_clientFilters.Count}, actual={actualClientFilters.Count}.");
+        }
+
+        foreach ((string clientId, HashSet<string> expectedFilters) in actualClientFilters)
+        {
+            if (!_clientFilters.TryGetValue(clientId, out HashSet<TopicFilter>? storedFilters) ||
+                storedFilters.Count != expectedFilters.Count ||
+                !storedFilters.All(f => expectedFilters.Contains(f.Value)))
+            {
+                throw new InvalidOperationException($"TopicTrie invariant violated: _clientFilters mismatch for client '{clientId}'.");
+            }
         }
     }
 

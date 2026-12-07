@@ -94,6 +94,19 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
             {
                 break;
             }
+            catch (SocketException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Transient accept failure (e.g. EMFILE when descriptors are exhausted): back off briefly and keep accepting.
+                try
+                {
+                    await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                continue;
+            }
             catch (SocketException) when (cancellationToken.IsCancellationRequested)
             {
                 break;

@@ -154,10 +154,19 @@ public sealed class TcpClientConnection : IClientConnection
 
             await _handler.OnDisconnectedAsync().ConfigureAwait(false);
             await _pipeReader.CompleteAsync().ConfigureAwait(false);
-            await _pipeWriter.CompleteAsync().ConfigureAwait(false);
-            _tcpClient.Dispose();
-            _connectionCts.Dispose();
-            _writeLock.Dispose();
+
+            await _writeLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await _pipeWriter.CompleteAsync().ConfigureAwait(false);
+                _tcpClient.Dispose();
+                _connectionCts.Dispose();
+            }
+            finally
+            {
+                _writeLock.Release();
+                _writeLock.Dispose();
+            }
         }
     }
 
@@ -170,7 +179,15 @@ public sealed class TcpClientConnection : IClientConnection
             return;
         }
 
-        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
         try
         {
             if (Volatile.Read(ref _closed) == 1)
@@ -187,7 +204,13 @@ public sealed class TcpClientConnection : IClientConnection
         }
         finally
         {
-            _writeLock.Release();
+            try
+            {
+                _writeLock.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 
