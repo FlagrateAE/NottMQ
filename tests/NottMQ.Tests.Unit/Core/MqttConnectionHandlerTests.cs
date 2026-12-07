@@ -1,4 +1,5 @@
 using FluentAssertions;
+using NottMQ.Core.Routing;
 using NottMQ.Core.Sessions;
 using NottMQ.Protocol.Codecs;
 using NottMQ.Protocol.Packets;
@@ -237,5 +238,44 @@ public class MqttConnectionHandlerTests
 
         handler.Session.Should().BeNull();
         sessions.ActiveSessionCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task OnDisconnectedAsync_RemovesClientSubscriptionsFromTopicTrie()
+    {
+        var conn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+        trie.Subscribe("client-1", TopicFilter.Parse("sensors/+/temp"), MqttQoS.AtMostOnce);
+        trie.SubscriptionCount.Should().Be(1);
+
+        await handler.OnDisconnectedAsync();
+
+        trie.SubscriptionCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task OnDisconnectedAsync_AfterSessionTakeover_DoesNotRemoveNewSessionSubscriptions()
+    {
+        var oldConn = new FakeClientConnection();
+        var newConn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var oldHandler = new MqttConnectionHandler(oldConn, sessions, trie);
+        await oldHandler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+        trie.Subscribe("client-1", TopicFilter.Parse("sensors/temp"), MqttQoS.AtMostOnce);
+
+        var newHandler = new MqttConnectionHandler(newConn, sessions, trie);
+        await newHandler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+
+        // Old connection finishes disconnecting after takeover; new session's subscriptions must remain.
+        await oldHandler.OnDisconnectedAsync();
+
+        trie.SubscriptionCount.Should().Be(1);
+        sessions.ActiveSessionCount.Should().Be(1);
     }
 }

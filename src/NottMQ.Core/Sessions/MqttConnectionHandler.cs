@@ -1,4 +1,5 @@
 using NottMQ.Core.Abstractions;
+using NottMQ.Core.Routing;
 using NottMQ.Protocol.Packets;
 using NottMQ.Protocol.Primitives;
 
@@ -18,17 +19,20 @@ public sealed class MqttConnectionHandler
 
     private readonly IClientConnection _connection;
     private readonly SessionManager _sessionManager;
+    private readonly TopicTrie _topicTrie;
     private ConnectionState _state = ConnectionState.AwaitingConnect;
 
     public MqttConnectionHandler(
         IClientConnection connection,
-        SessionManager sessionManager)
+        SessionManager sessionManager,
+        TopicTrie? topicTrie = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(sessionManager);
 
         _connection = connection;
         _sessionManager = sessionManager;
+        _topicTrie = topicTrie ?? new TopicTrie();
     }
 
     public ClientSession? Session { get; private set; }
@@ -95,7 +99,10 @@ public sealed class MqttConnectionHandler
         if (session is not null)
         {
             Session = null;
-            _sessionManager.RemoveSession(session.ClientId, session);
+            if (_sessionManager.RemoveSession(session.ClientId, session))
+            {
+                _topicTrie.UnsubscribeAll(session.ClientId);
+            }
         }
 
         return ValueTask.CompletedTask;

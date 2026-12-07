@@ -3,6 +3,7 @@ using System.IO.Pipelines;
 using System.Net.Sockets;
 using NottMQ.Core.Abstractions;
 using NottMQ.Core.Configuration;
+using NottMQ.Core.Routing;
 using NottMQ.Core.Sessions;
 using NottMQ.Protocol.Codecs;
 using NottMQ.Protocol.Exceptions;
@@ -29,10 +30,12 @@ public sealed class TcpClientConnection : IClientConnection
     public TcpClientConnection(
         TcpClient tcpClient,
         SessionManager sessionManager,
+        TopicTrie topicTrie,
         BrokerOptions options)
     {
         ArgumentNullException.ThrowIfNull(tcpClient);
         ArgumentNullException.ThrowIfNull(sessionManager);
+        ArgumentNullException.ThrowIfNull(topicTrie);
         ArgumentNullException.ThrowIfNull(options);
 
         _tcpClient = tcpClient;
@@ -42,7 +45,7 @@ public sealed class TcpClientConnection : IClientConnection
         _stream = tcpClient.GetStream();
         _pipeReader = PipeReader.Create(_stream);
         _pipeWriter = PipeWriter.Create(_stream);
-        _handler = new MqttConnectionHandler(this, sessionManager);
+        _handler = new MqttConnectionHandler(this, sessionManager, topicTrie);
     }
 
     public string ConnectionId { get; }

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using NottMQ.Core.Configuration;
+using NottMQ.Core.Routing;
 using NottMQ.Core.Sessions;
 using NottMQ.Server.Network;
 
@@ -24,6 +25,7 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
 
     public int Port { get; private set; }
     public SessionManager SessionManager { get; } = new();
+    public TopicTrie TopicTrie { get; } = new();
 
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -74,6 +76,7 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
 
         _shutdownCts?.Dispose();
         _shutdownCts = null;
+        TopicTrie.Dispose();
     }
 
     public async ValueTask DisposeAsync()
@@ -117,7 +120,7 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
             }
 
             tcpClient.NoDelay = true;
-            var connection = new TcpClientConnection(tcpClient, SessionManager, _options);
+            var connection = new TcpClientConnection(tcpClient, SessionManager, TopicTrie, _options);
             var connectionTask = connection.RunAsync(cancellationToken);
             _activeConnections[connection.ConnectionId] = connectionTask;
 
