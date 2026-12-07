@@ -217,6 +217,19 @@ public class PacketEncoderDecoderTests
         EncodeToBytes(DisconnectPacket.Instance).Should().Equal(0xE0, 0x00);
     }
 
+    [Fact]
+    public void TryDecode_PacketExceedsMaxPacketSize_ThrowsImmediatelyAtHeader()
+    {
+        // Fixed header declaring 268,435,455-byte Remaining Length without any body bytes.
+        byte[] headerOnly = [0x30, 0xFF, 0xFF, 0xFF, 0x7F];
+        var seq = new ReadOnlySequence<byte>(headerOnly);
+
+        Action act = () => MqttDecoder.TryDecode(seq, out _, out _, out _, maxPacketSize: 1024);
+
+        act.Should().Throw<NottMQ.Protocol.Exceptions.MqttProtocolException>()
+            .WithMessage("*exceeds maximum allowed*");
+    }
+
     private static byte[] EncodeToBytes(MqttPacket packet)
     {
         var writer = new ArrayBufferWriter<byte>();

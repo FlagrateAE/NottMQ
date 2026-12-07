@@ -35,7 +35,8 @@ public static class MqttDecoder
         ReadOnlySequence<byte> buffer,
         [NotNullWhen(true)] out MqttPacket? packet,
         out SequencePosition consumed,
-        out SequencePosition examined)
+        out SequencePosition examined,
+        int? maxPacketSize = null)
     {
         packet = null;
         consumed = buffer.Start;
@@ -63,6 +64,12 @@ public static class MqttDecoder
 
         int headerLength = 1 + lengthBytes;
         long totalLength = headerLength + remainingLength;
+
+        if (maxPacketSize.HasValue && totalLength > maxPacketSize.Value)
+        {
+            throw new MqttProtocolException(
+                $"Packet total length {totalLength} bytes exceeds maximum allowed {maxPacketSize.Value} bytes.");
+        }
 
         if (buffer.Length < totalLength)
         {

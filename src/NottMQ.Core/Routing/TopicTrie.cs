@@ -56,7 +56,7 @@ public sealed class TopicTrie : IDisposable
     /// </summary>
     public bool Subscribe(string clientId, TopicFilter topicFilter, MqttQoS qos)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentNullException.ThrowIfNull(topicFilter);
 
         if (qos is < MqttQoS.AtMostOnce or > MqttQoS.ExactlyOnce)
@@ -138,7 +138,7 @@ public sealed class TopicTrie : IDisposable
     /// </summary>
     public bool Unsubscribe(string clientId, TopicFilter topicFilter)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentNullException.ThrowIfNull(topicFilter);
 
         _lock.EnterWriteLock();
@@ -177,7 +177,7 @@ public sealed class TopicTrie : IDisposable
     /// </summary>
     public int UnsubscribeAll(string clientId)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        ArgumentException.ThrowIfNullOrEmpty(clientId);
 
         _lock.EnterWriteLock();
         try

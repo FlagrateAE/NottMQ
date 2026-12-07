@@ -271,4 +271,19 @@ public class TopicTrieTests
 
         matches.Should().Equal(new TopicMatch("c1", MqttQoS.AtMostOnce));
     }
+
+    [Fact]
+    public void Subscribe_WhitespaceClientId_SucceedsAndMatches()
+    {
+        using var trie = new TopicTrie();
+
+        trie.Subscribe(" ", F("sensors/temp"), MqttQoS.AtLeastOnce).Should().BeTrue();
+        trie.Match(T("sensors/temp")).Should().Equal(new TopicMatch(" ", MqttQoS.AtLeastOnce));
+        trie.Unsubscribe(" ", F("sensors/temp")).Should().BeTrue();
+        trie.Match(T("sensors/temp")).Should().BeEmpty();
+
+        trie.Subscribe(" ", F("sensors/#"), MqttQoS.AtMostOnce).Should().BeTrue();
+        trie.UnsubscribeAll(" ").Should().Be(1);
+        trie.Match(T("sensors/temp")).Should().BeEmpty();
+    }
 }

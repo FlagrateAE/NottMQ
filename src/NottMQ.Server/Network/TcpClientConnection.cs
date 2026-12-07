@@ -66,20 +66,16 @@ public sealed class TcpClientConnection : IClientConnection
                 ReadResult result = await _pipeReader.ReadAsync(linkedCts.Token).ConfigureAwait(false);
                 ReadOnlySequence<byte> buffer = result.Buffer;
 
-                if (buffer.Length > _options.MaxPacketSize)
-                {
-                    await CloseAsync("Packet exceeds MaxPacketSize", CancellationToken.None).ConfigureAwait(false);
-                    break;
-                }
-
                 SequencePosition consumed = buffer.Start;
                 SequencePosition examined = buffer.End;
+                int? maxPacketSize = _options.MaxPacketSize > 0 ? _options.MaxPacketSize : null;
 
                 while (MqttDecoder.TryDecode(
                            buffer,
                            out MqttPacket? packet,
                            out SequencePosition packetConsumed,
-                           out _))
+                           out _,
+                           maxPacketSize))
                 {
                     consumed = packetConsumed;
                     buffer = buffer.Slice(packetConsumed);

@@ -5,6 +5,8 @@ using FluentAssertions;
 using MQTTnet;
 using MQTTnet.Formatter;
 using NottMQ.Core.Configuration;
+using NottMQ.Protocol.Codecs;
+using NottMQ.Protocol.Packets;
 using NottMQ.Server;
 
 namespace NottMQ.Tests.Integration;
@@ -97,6 +99,88 @@ public class ConnectionFuzzTests
 
         result.ResultCode.Should().Be(MqttClientConnectResultCode.Success);
         await validClient.DisconnectAsync();
+        await AssertBrokerHealthyViaPingAsync(broker.Port);
+    }
+
+    [Fact]
+    public async Task PipelinedPackets_TotalExceedsMaxPacketSize_EachPacketWithinLimit_AllAnswered()
+    {
+        const int maxPacketSize = 512;
+        await using var broker = new NottMQBroker(new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0,
+            MaxPacketSize = maxPacketSize
+        });
+        await broker.StartAsync();
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, broker.Port);
+        await using NetworkStream stream = client.GetStream();
+
+        var writer = new System.Buffers.ArrayBufferWriter<byte>();
+        MqttEncoder.Encode(new ConnectPacket { ClientId = "pipelined-size-ok" }, writer);
+        MqttEncoder.Encode(
+            PublishPacket.CreateQoS0(
+                NottMQ.Protocol.Primitives.TopicName.Parse("t"),
+                new byte[maxPacketSize - 20]),
+            writer);
+        const int pingCount = 25;
+        for (int i = 0; i < pingCount; i++)
+        {
+            MqttEncoder.Encode(PingReqPacket.Instance, writer);
+        }
+
+        // Total write > MaxPacketSize, while every individual packet <= MaxPacketSize.
+        writer.WrittenCount.Should().BeGreaterThan(maxPacketSize);
+        await stream.WriteAsync(writer.WrittenMemory);
+        await stream.FlushAsync();
+
+        // Expect CONNACK (4 bytes) + 25 PINGRESPs (50 bytes) = 54 bytes.
+        byte[] reply = new byte[4 + pingCount * 2];
+        int total = 0;
+        using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (total < reply.Length)
+        {
+            int read = await stream.ReadAsync(reply.AsMemory(total), readCts.Token);
+            if (read == 0) break;
+            total += read;
+        }
+
+        total.Should().Be(reply.Length);
+        reply[..4].Should().Equal(0x20, 0x02, 0x00, 0x00);
+        for (int i = 0; i < pingCount; i++)
+        {
+            reply[4 + i * 2].Should().Be(0xD0);
+            reply[4 + i * 2 + 1].Should().Be(0x00);
+        }
+    }
+
+    [Fact]
+    public async Task OversizedPacketHeader_ClosesConnectionImmediatelyWithoutBufferingBody()
+    {
+        await using var broker = new NottMQBroker(new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0,
+            MaxPacketSize = 1024,
+            ConnectTimeout = TimeSpan.FromSeconds(30)
+        });
+        await broker.StartAsync();
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, broker.Port);
+        await using NetworkStream stream = client.GetStream();
+
+        // PUBLISH with Remaining Length = 268,435,455, no body sent.
+        await stream.WriteAsync(new byte[] { 0x30, 0xFF, 0xFF, 0xFF, 0x7F });
+        await stream.FlushAsync();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        byte[] buffer = new byte[16];
+        int read = await stream.ReadAsync(buffer, cts.Token);
+
+        read.Should().Be(0);
         await AssertBrokerHealthyViaPingAsync(broker.Port);
     }
 
