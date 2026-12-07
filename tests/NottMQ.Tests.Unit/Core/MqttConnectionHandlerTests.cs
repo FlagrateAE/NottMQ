@@ -554,4 +554,174 @@ public class MqttConnectionHandlerTests
 
         await act.Should().NotThrowAsync();
     }
+
+    [Fact]
+    public async Task HandlePacket_PublishQoS1_SendsPubAckToPublisherAndDeliversQoS1ToQoS1Subscriber()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var pubConn = new FakeClientConnection();
+        var subConn = new FakeClientConnection();
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        var subHandler = new MqttConnectionHandler(subConn, sessions, trie);
+
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub" });
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "sub" });
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtLeastOnce)]
+        });
+
+        byte[] payload = "25.0"u8.ToArray();
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS1(TopicName.Parse("sensors/temp"), PacketId.Parse(10), payload));
+
+        pubConn.SentPackets.OfType<PubAckPacket>()
+            .Should().ContainSingle()
+            .Which.PacketId.Should().Be(PacketId.Parse(10));
+
+        PublishPacket delivered = subConn.SentPackets.OfType<PublishPacket>().Should().ContainSingle().Subject;
+        delivered.QualityOfService.Should().Be(MqttQoS.AtLeastOnce);
+        delivered.PacketId.Should().NotBeNull();
+        delivered.Payload.Span.SequenceEqual(payload).Should().BeTrue();
+        subHandler.Session!.InflightQoS1Count.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task HandlePacket_PublishQoS1_NoSubscribers_StillSendsPubAck()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var pubConn = new FakeClientConnection();
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub" });
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS1(TopicName.Parse("unused/topic"), PacketId.Parse(55), "x"u8.ToArray()));
+
+        pubConn.SentPackets.OfType<PubAckPacket>()
+            .Should().ContainSingle()
+            .Which.PacketId.Should().Be(PacketId.Parse(55));
+    }
+
+    [Fact]
+    public async Task HandlePacket_PublishQoS1_SubscriberGrantedQoS0_DeliversAtQoS0()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var pubConn = new FakeClientConnection();
+        var subConn = new FakeClientConnection();
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        var subHandler = new MqttConnectionHandler(subConn, sessions, trie);
+
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub" });
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "sub" });
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtMostOnce)]
+        });
+
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS1(TopicName.Parse("sensors/temp"), PacketId.Parse(12), "25"u8.ToArray()));
+
+        PublishPacket delivered = subConn.SentPackets.OfType<PublishPacket>().Should().ContainSingle().Subject;
+        delivered.QualityOfService.Should().Be(MqttQoS.AtMostOnce);
+        delivered.PacketId.Should().BeNull();
+        subHandler.Session!.InflightQoS1Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task HandlePacket_PublishQoS0_SubscriberGrantedQoS1_DeliversAtQoS0()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var pubConn = new FakeClientConnection();
+        var subConn = new FakeClientConnection();
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        var subHandler = new MqttConnectionHandler(subConn, sessions, trie);
+
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub" });
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "sub" });
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtLeastOnce)]
+        });
+
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS0(TopicName.Parse("sensors/temp"), "25"u8.ToArray()));
+
+        PublishPacket delivered = subConn.SentPackets.OfType<PublishPacket>().Should().ContainSingle().Subject;
+        delivered.QualityOfService.Should().Be(MqttQoS.AtMostOnce);
+        subHandler.Session!.InflightQoS1Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task HandlePacket_PubAck_RemovesInflightMessage()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var pubConn = new FakeClientConnection();
+        var subConn = new FakeClientConnection();
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        var subHandler = new MqttConnectionHandler(subConn, sessions, trie);
+
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub" });
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "sub" });
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtLeastOnce)]
+        });
+
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS1(TopicName.Parse("sensors/temp"), PacketId.Parse(10), "25"u8.ToArray()));
+
+        PublishPacket delivered = subConn.SentPackets.OfType<PublishPacket>().Single();
+        await subHandler.HandlePacketAsync(new PubAckPacket { PacketId = delivered.PacketId!.Value });
+
+        subHandler.Session!.InflightQoS1Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ResendDueQoS1Async_ResendsUnackedPacketWithDupTrue()
+    {
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var time = new FakeTimeProvider(start);
+        var sessions = new SessionManager(time);
+        using var trie = new TopicTrie();
+
+        var pubConn = new FakeClientConnection();
+        var subConn = new FakeClientConnection();
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        var subHandler = new MqttConnectionHandler(subConn, sessions, trie);
+
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub" });
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "sub" });
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtLeastOnce)]
+        });
+
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS1(TopicName.Parse("sensors/temp"), PacketId.Parse(10), "25"u8.ToArray()));
+
+        await subHandler.ResendDueQoS1Async(
+            start.UtcDateTime.AddSeconds(6),
+            TimeSpan.FromSeconds(5),
+            maxRetries: 3);
+
+        List<PublishPacket> sent = subConn.SentPackets.OfType<PublishPacket>().ToList();
+        sent.Should().HaveCount(2);
+        sent[0].Duplicate.Should().BeFalse();
+        sent[1].Duplicate.Should().BeTrue();
+        sent[1].PacketId.Should().Be(sent[0].PacketId);
+    }
 }

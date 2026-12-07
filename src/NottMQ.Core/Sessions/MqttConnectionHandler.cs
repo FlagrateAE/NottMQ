@@ -88,8 +88,8 @@ public sealed class MqttConnectionHandler
                 await HandlePublishAsync(publish, cancellationToken).ConfigureAwait(false);
                 break;
 
-            case PubAckPacket:
-                // Stage 4b will handle QoS 1 PUBACK acknowledgment.
+            case PubAckPacket pubAck:
+                Session.AcknowledgePubAck(pubAck.PacketId);
                 break;
 
             default:
@@ -235,27 +235,59 @@ public sealed class MqttConnectionHandler
             return;
         }
 
-        if (publish.QualityOfService != MqttQoS.AtMostOnce)
-        {
-            // Stage 4b Commit 3 will handle QoS 1 delivery and PUBACK.
-            return;
-        }
-
         IReadOnlyList<TopicMatch> matches = _topicTrie.Match(publish.Topic);
-        if (matches.Count == 0)
+        if (matches.Count > 0)
+        {
+            PublishPacket? qos0Outbound = null;
+
+            foreach (TopicMatch match in matches)
+            {
+                if (!_sessionManager.TryGetSession(match.ClientId, out ClientSession? targetSession))
+                {
+                    continue;
+                }
+
+                // Effective QoS is the minimum of the incoming PUBLISH QoS and the subscriber's granted QoS.
+                var effectiveQoS = (MqttQoS)Math.Min((byte)publish.QualityOfService, (byte)match.GrantedQoS);
+                if (effectiveQoS == MqttQoS.AtLeastOnce)
+                {
+                    PublishPacket qos1Outbound = targetSession.TrackQoS1Publish(publish.Topic, publish.Payload);
+                    await targetSession.Connection.SendAsync(qos1Outbound, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    // [MQTT-3.3.1-9] Retained messages are not stored; forwarded PUBLISH has RETAIN = 0.
+                    qos0Outbound ??= PublishPacket.CreateQoS0(publish.Topic, publish.Payload, retain: false);
+                    await targetSession.Connection.SendAsync(qos0Outbound, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        if (publish.QualityOfService == MqttQoS.AtLeastOnce)
+        {
+            // [MQTT-3.4.1-1] Acknowledge QoS 1 PUBLISH to the sender even if there are no subscribers.
+            await _connection.SendAsync(
+                new PubAckPacket { PacketId = publish.PacketId!.Value },
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public async ValueTask ResendDueQoS1Async(
+        DateTime utcNow,
+        TimeSpan retryInterval,
+        int maxRetries,
+        CancellationToken cancellationToken = default)
+    {
+        ClientSession? session = Session;
+        if (_state != ConnectionState.Connected || session is null)
         {
             return;
         }
 
-        // [MQTT-3.3.1-9] Retained messages are not stored; forwarded PUBLISH has RETAIN = 0.
-        var outbound = PublishPacket.CreateQoS0(publish.Topic, publish.Payload, retain: false);
-
-        foreach (TopicMatch match in matches)
+        IReadOnlyList<PublishPacket> due = session.CollectDueQoS1Retries(utcNow, retryInterval, maxRetries);
+        foreach (PublishPacket packet in due)
         {
-            if (_sessionManager.TryGetSession(match.ClientId, out ClientSession? targetSession))
-            {
-                await targetSession.Connection.SendAsync(outbound, cancellationToken).ConfigureAwait(false);
-            }
+            await _connection.SendAsync(packet, cancellationToken).ConfigureAwait(false);
         }
     }
 }
