@@ -84,9 +84,12 @@ public sealed class MqttConnectionHandler
                 await HandleUnsubscribeAsync(Session, unsubscribe, cancellationToken).ConfigureAwait(false);
                 break;
 
-            case PublishPacket:
+            case PublishPacket publish:
+                await HandlePublishAsync(publish, cancellationToken).ConfigureAwait(false);
+                break;
+
             case PubAckPacket:
-                // Stage 4a/4b will wire PUBLISH routing and QoS 1 PUBACK handling here.
+                // Stage 4b will handle QoS 1 PUBACK acknowledgment.
                 break;
 
             default:
@@ -212,5 +215,33 @@ public sealed class MqttConnectionHandler
         await _connection.SendAsync(
             new UnsubAckPacket { PacketId = unsubscribe.PacketId },
             cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask HandlePublishAsync(
+        PublishPacket publish,
+        CancellationToken cancellationToken)
+    {
+        if (publish.QualityOfService != MqttQoS.AtMostOnce)
+        {
+            // Stage 4b will handle QoS 1 delivery/PUBACK and QoS 2 rejection.
+            return;
+        }
+
+        IReadOnlyList<TopicMatch> matches = _topicTrie.Match(publish.Topic);
+        if (matches.Count == 0)
+        {
+            return;
+        }
+
+        // [MQTT-3.3.1-9] Retained messages are not stored; forwarded PUBLISH has RETAIN = 0.
+        var outbound = PublishPacket.CreateQoS0(publish.Topic, publish.Payload, retain: false);
+
+        foreach (TopicMatch match in matches)
+        {
+            if (_sessionManager.TryGetSession(match.ClientId, out ClientSession? targetSession))
+            {
+                await targetSession.Connection.SendAsync(outbound, cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 }
