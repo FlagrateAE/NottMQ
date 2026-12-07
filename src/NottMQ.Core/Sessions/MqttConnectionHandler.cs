@@ -76,11 +76,17 @@ public sealed class MqttConnectionHandler
                 await _connection.CloseAsync("Client disconnected", cancellationToken).ConfigureAwait(false);
                 break;
 
+            case SubscribePacket subscribe:
+                await HandleSubscribeAsync(Session, subscribe, cancellationToken).ConfigureAwait(false);
+                break;
+
+            case UnsubscribePacket unsubscribe:
+                await HandleUnsubscribeAsync(Session, unsubscribe, cancellationToken).ConfigureAwait(false);
+                break;
+
             case PublishPacket:
             case PubAckPacket:
-            case SubscribePacket:
-            case UnsubscribePacket:
-                // Stage 4 will wire routing and QoS 0/1 delivery here.
+                // Stage 4a/4b will wire PUBLISH routing and QoS 1 PUBACK handling here.
                 break;
 
             default:
@@ -168,5 +174,43 @@ public sealed class MqttConnectionHandler
                     cancellationToken).ConfigureAwait(false);
                 return;
         }
+    }
+
+    private async ValueTask HandleSubscribeAsync(
+        ClientSession session,
+        SubscribePacket subscribe,
+        CancellationToken cancellationToken)
+    {
+        var returnCodes = new SubscribeReturnCode[subscribe.Subscriptions.Count];
+        for (int i = 0; i < subscribe.Subscriptions.Count; i++)
+        {
+            TopicSubscription subscription = subscribe.Subscriptions[i];
+            // Stage 4a caps granted QoS at AtMostOnce (QoS 0); Stage 4b will raise to AtLeastOnce (QoS 1).
+            _topicTrie.Subscribe(session.ClientId, subscription.TopicFilter, MqttQoS.AtMostOnce);
+            returnCodes[i] = SubscribeReturnCode.SuccessQoS0;
+        }
+
+        await _connection.SendAsync(
+            new SubAckPacket
+            {
+                PacketId = subscribe.PacketId,
+                ReturnCodes = returnCodes
+            },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask HandleUnsubscribeAsync(
+        ClientSession session,
+        UnsubscribePacket unsubscribe,
+        CancellationToken cancellationToken)
+    {
+        foreach (TopicFilter filter in unsubscribe.Topics)
+        {
+            _topicTrie.Unsubscribe(session.ClientId, filter);
+        }
+
+        await _connection.SendAsync(
+            new UnsubAckPacket { PacketId = unsubscribe.PacketId },
+            cancellationToken).ConfigureAwait(false);
     }
 }

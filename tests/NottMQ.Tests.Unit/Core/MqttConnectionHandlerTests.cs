@@ -278,4 +278,125 @@ public class MqttConnectionHandlerTests
         trie.SubscriptionCount.Should().Be(1);
         sessions.ActiveSessionCount.Should().Be(1);
     }
+
+    [Fact]
+    public async Task HandlePacket_Subscribe_RegistersFiltersAndSendsSubAckQoS0()
+    {
+        var conn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(7),
+            Subscriptions =
+            [
+                new TopicSubscription(TopicFilter.Parse("sensors/+/temp"), MqttQoS.AtLeastOnce)
+            ]
+        });
+
+        trie.SubscriptionCount.Should().Be(1);
+        trie.Match(TopicName.Parse("sensors/room1/temp"))
+            .Should().ContainSingle()
+            .Which.Should().Be(new TopicMatch("client-1", MqttQoS.AtMostOnce));
+
+        conn.SentPackets.Should().HaveCount(2);
+        conn.SentPackets[1].Should().BeEquivalentTo(new SubAckPacket
+        {
+            PacketId = PacketId.Parse(7),
+            ReturnCodes = [SubscribeReturnCode.SuccessQoS0]
+        });
+    }
+
+    [Fact]
+    public async Task HandlePacket_SubscribeMultipleFilters_PreservesOrderInSubAck()
+    {
+        var conn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(42),
+            Subscriptions =
+            [
+                new TopicSubscription(TopicFilter.Parse("a/b"), MqttQoS.AtMostOnce),
+                new TopicSubscription(TopicFilter.Parse("c/#"), MqttQoS.AtLeastOnce),
+                new TopicSubscription(TopicFilter.Parse("d/+"), MqttQoS.ExactlyOnce)
+            ]
+        });
+
+        trie.SubscriptionCount.Should().Be(3);
+        conn.SentPackets[1].Should().BeEquivalentTo(new SubAckPacket
+        {
+            PacketId = PacketId.Parse(42),
+            ReturnCodes =
+            [
+                SubscribeReturnCode.SuccessQoS0,
+                SubscribeReturnCode.SuccessQoS0,
+                SubscribeReturnCode.SuccessQoS0
+            ]
+        });
+    }
+
+    [Fact]
+    public async Task HandlePacket_Unsubscribe_RemovesFiltersAndSendsUnsubAck()
+    {
+        var conn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions =
+            [
+                new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtMostOnce),
+                new TopicSubscription(TopicFilter.Parse("sensors/humidity"), MqttQoS.AtMostOnce)
+            ]
+        });
+
+        await handler.HandlePacketAsync(new UnsubscribePacket
+        {
+            PacketId = PacketId.Parse(2),
+            Topics = [TopicFilter.Parse("sensors/temp")]
+        });
+
+        trie.SubscriptionCount.Should().Be(1);
+        trie.Match(TopicName.Parse("sensors/temp")).Should().BeEmpty();
+        trie.Match(TopicName.Parse("sensors/humidity")).Should().ContainSingle();
+
+        conn.SentPackets[2].Should().BeEquivalentTo(new UnsubAckPacket
+        {
+            PacketId = PacketId.Parse(2)
+        });
+    }
+
+    [Fact]
+    public async Task HandlePacket_UnsubscribeNonExistentFilter_StillSendsUnsubAck()
+    {
+        var conn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+        await handler.HandlePacketAsync(new UnsubscribePacket
+        {
+            PacketId = PacketId.Parse(99),
+            Topics = [TopicFilter.Parse("not/subscribed")]
+        });
+
+        trie.SubscriptionCount.Should().Be(0);
+        conn.SentPackets[1].Should().BeEquivalentTo(new UnsubAckPacket
+        {
+            PacketId = PacketId.Parse(99)
+        });
+    }
 }
