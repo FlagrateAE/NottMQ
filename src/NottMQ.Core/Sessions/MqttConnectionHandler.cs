@@ -188,9 +188,15 @@ public sealed class MqttConnectionHandler
         for (int i = 0; i < subscribe.Subscriptions.Count; i++)
         {
             TopicSubscription subscription = subscribe.Subscriptions[i];
-            // Stage 4a caps granted QoS at AtMostOnce (QoS 0); Stage 4b will raise to AtLeastOnce (QoS 1).
-            _topicTrie.Subscribe(session.ClientId, subscription.TopicFilter, MqttQoS.AtMostOnce);
-            returnCodes[i] = SubscribeReturnCode.SuccessQoS0;
+            // [MQTT-3.8.4-6] Grant at most QoS 1 (AtLeastOnce) until QoS 2 is supported.
+            MqttQoS grantedQoS = subscription.RequestedQoS == MqttQoS.AtMostOnce
+                ? MqttQoS.AtMostOnce
+                : MqttQoS.AtLeastOnce;
+
+            _topicTrie.Subscribe(session.ClientId, subscription.TopicFilter, grantedQoS);
+            returnCodes[i] = grantedQoS == MqttQoS.AtMostOnce
+                ? SubscribeReturnCode.SuccessQoS0
+                : SubscribeReturnCode.SuccessQoS1;
         }
 
         await _connection.SendAsync(
@@ -221,9 +227,17 @@ public sealed class MqttConnectionHandler
         PublishPacket publish,
         CancellationToken cancellationToken)
     {
+        if (publish.QualityOfService == MqttQoS.ExactlyOnce)
+        {
+            _state = ConnectionState.Closed;
+            await _connection.CloseAsync("QoS 2 PUBLISH is not supported", cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
         if (publish.QualityOfService != MqttQoS.AtMostOnce)
         {
-            // Stage 4b will handle QoS 1 delivery/PUBACK and QoS 2 rejection.
+            // Stage 4b Commit 3 will handle QoS 1 delivery and PUBACK.
             return;
         }
 

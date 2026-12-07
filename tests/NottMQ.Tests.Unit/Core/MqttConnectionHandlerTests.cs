@@ -280,7 +280,7 @@ public class MqttConnectionHandlerTests
     }
 
     [Fact]
-    public async Task HandlePacket_Subscribe_RegistersFiltersAndSendsSubAckQoS0()
+    public async Task HandlePacket_Subscribe_RegistersFiltersAndSendsSubAckQoS1()
     {
         var conn = new FakeClientConnection();
         var sessions = new SessionManager();
@@ -300,13 +300,13 @@ public class MqttConnectionHandlerTests
         trie.SubscriptionCount.Should().Be(1);
         trie.Match(TopicName.Parse("sensors/room1/temp"))
             .Should().ContainSingle()
-            .Which.Should().Be(new TopicMatch("client-1", MqttQoS.AtMostOnce));
+            .Which.Should().Be(new TopicMatch("client-1", MqttQoS.AtLeastOnce));
 
         conn.SentPackets.Should().HaveCount(2);
         conn.SentPackets[1].Should().BeEquivalentTo(new SubAckPacket
         {
             PacketId = PacketId.Parse(7),
-            ReturnCodes = [SubscribeReturnCode.SuccessQoS0]
+            ReturnCodes = [SubscribeReturnCode.SuccessQoS1]
         });
     }
 
@@ -337,8 +337,8 @@ public class MqttConnectionHandlerTests
             ReturnCodes =
             [
                 SubscribeReturnCode.SuccessQoS0,
-                SubscribeReturnCode.SuccessQoS0,
-                SubscribeReturnCode.SuccessQoS0
+                SubscribeReturnCode.SuccessQoS1,
+                SubscribeReturnCode.SuccessQoS1
             ]
         });
     }
