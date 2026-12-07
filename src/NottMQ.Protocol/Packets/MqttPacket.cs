@@ -7,5 +7,9 @@ namespace NottMQ.Protocol.Packets;
 /// </summary>
 public abstract record MqttPacket
 {
+    private protected MqttPacket()
+    {
+    }
+
     public abstract PacketType PacketType { get; }
 }

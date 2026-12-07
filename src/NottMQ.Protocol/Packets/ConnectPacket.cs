@@ -3,64 +3,75 @@ using NottMQ.Protocol.Primitives;
 namespace NottMQ.Protocol.Packets;
 
 /// <summary>
-/// MQTT CONNECT packet (OASIS MQTT v3.1.1, section 3.1).
+/// Represents the Last Will and Testament fields of an MQTT CONNECT packet.
 /// </summary>
-public record ConnectPacket : MqttPacket
+public sealed record MqttWill(
+    TopicName Topic,
+    ReadOnlyMemory<byte> Message,
+    MqttQoS QoS = MqttQoS.AtMostOnce,
+    bool Retain = false)
 {
-    public override PacketType PacketType => PacketType.Connect;
-
-    public string ProtocolName { get; init; } = "MQTT";
-    public byte ProtocolLevel { get; init; } = 4; // MQTT 3.1.1 is version 4
-    public bool CleanSession { get; init; } = true;
-    public ushort KeepAliveSeconds { get; init; } = 60;
-    public string ClientId { get; init; } = string.Empty;
-
-    public bool HasWill { get; init; }
-    public MqttQoS WillQoS { get; init; } = MqttQoS.AtMostOnce;
-    public bool WillRetain { get; init; }
-    public string? WillTopic { get; init; }
-    public ReadOnlyMemory<byte>? WillMessage { get; init; }
-
-    public string? Username { get; init; }
-    public string? Password { get; init; }
-
-    public virtual bool Equals(ConnectPacket? other)
+    public bool Equals(MqttWill? other)
     {
         if (ReferenceEquals(null, other)) return false;
         if (ReferenceEquals(this, other)) return true;
 
-        bool willMsgEqual = (WillMessage == null && other.WillMessage == null) ||
-                            (WillMessage != null && other.WillMessage != null &&
-                             WillMessage.Value.Span.SequenceEqual(other.WillMessage.Value.Span));
-
-        return ProtocolName == other.ProtocolName &&
-               ProtocolLevel == other.ProtocolLevel &&
-               CleanSession == other.CleanSession &&
-               KeepAliveSeconds == other.KeepAliveSeconds &&
-               ClientId == other.ClientId &&
-               HasWill == other.HasWill &&
-               WillQoS == other.WillQoS &&
-               WillRetain == other.WillRetain &&
-               WillTopic == other.WillTopic &&
-               willMsgEqual &&
-               Username == other.Username &&
-               Password == other.Password;
+        return Topic.Equals(other.Topic) &&
+               QoS == other.QoS &&
+               Retain == other.Retain &&
+               Message.Span.SequenceEqual(other.Message.Span);
     }
 
     public override int GetHashCode()
     {
         var hash = new HashCode();
-        hash.Add(ProtocolName);
-        hash.Add(ProtocolLevel);
-        hash.Add(CleanSession);
-        hash.Add(KeepAliveSeconds);
-        hash.Add(ClientId);
-        hash.Add(HasWill);
-        hash.Add((int)WillQoS);
-        hash.Add(WillRetain);
-        hash.Add(WillTopic);
-        hash.Add(Username);
-        hash.Add(Password);
+        hash.Add(Topic);
+        hash.Add((int)QoS);
+        hash.Add(Retain);
+        hash.Add(Message.Length);
         return hash.ToHashCode();
     }
+}
+
+/// <summary>
+/// Represents the Username and optional binary Password of an MQTT CONNECT packet (OASIS 3.1.3.5).
+/// </summary>
+public sealed record MqttCredentials(string Username, ReadOnlyMemory<byte>? Password = null)
+{
+    public bool Equals(MqttCredentials? other)
+    {
+        if (ReferenceEquals(null, other)) return false;
+        if (ReferenceEquals(this, other)) return true;
+
+        bool passwordEqual = (Password is null && other.Password is null) ||
+                             (Password is not null && other.Password is not null &&
+                              Password.Value.Span.SequenceEqual(other.Password.Value.Span));
+
+        return string.Equals(Username, other.Username, StringComparison.Ordinal) && passwordEqual;
+    }
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Username, StringComparer.Ordinal);
+        hash.Add(Password?.Length);
+        return hash.ToHashCode();
+    }
+}
+
+/// <summary>
+/// MQTT CONNECT packet (OASIS MQTT v3.1.1, section 3.1).
+/// </summary>
+public sealed record ConnectPacket : MqttPacket
+{
+    public override PacketType PacketType => PacketType.Connect;
+
+    public string ProtocolName { get; init; } = MqttProtocolConstants.ProtocolName;
+    public byte ProtocolLevel { get; init; } = MqttProtocolConstants.ProtocolLevel;
+    public bool CleanSession { get; init; } = true;
+    public ushort KeepAliveSeconds { get; init; } = 60;
+    public string ClientId { get; init; } = string.Empty;
+
+    public MqttWill? Will { get; init; }
+    public MqttCredentials? Credentials { get; init; }
 }

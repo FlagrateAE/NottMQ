@@ -35,15 +35,9 @@ public static class MqttPacketGenerators
                   from retain in BoolGen
                   from payloadLength in Gen.Choose(0, 64)
                   from payloadBytes in Gen.ListOf(ByteGen, payloadLength)
-                  select new PublishPacket
-                  {
-                      Topic = TopicName.Parse(topic),
-                      QualityOfService = qos,
-                      PacketId = qos == MqttQoS.AtMostOnce ? null : PacketId.Parse(packetId),
-                      Duplicate = qos == MqttQoS.AtMostOnce ? false : dup,
-                      Retain = retain,
-                      Payload = payloadBytes.ToArray()
-                  };
+                  select qos == MqttQoS.AtMostOnce
+                      ? PublishPacket.CreateQoS0(TopicName.Parse(topic), payloadBytes.ToArray(), retain)
+                      : PublishPacket.CreateQoS1(TopicName.Parse(topic), PacketId.Parse(packetId), payloadBytes.ToArray(), dup, retain);
 
         return Arb.From(gen);
     }
@@ -61,9 +55,8 @@ public static class MqttPacketGenerators
                       ClientId = clientId,
                       CleanSession = cleanSession,
                       KeepAliveSeconds = keepAlive,
-                      Username = hasAuth ? username : null,
-                      Password = hasAuth ? password : null,
-                      HasWill = false
+                      Credentials = hasAuth ? new MqttCredentials(username, System.Text.Encoding.UTF8.GetBytes(password)) : null,
+                      Will = null
                   };
 
         return Arb.From(gen);

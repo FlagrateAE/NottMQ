@@ -10,8 +10,8 @@ namespace NottMQ.Core.Sessions;
 /// </summary>
 public sealed class MqttConnectionHandler
 {
-    private const string SupportedProtocolName = "MQTT";
-    private const byte SupportedProtocolLevel = 4;
+    private const string SupportedProtocolName = MqttProtocolConstants.ProtocolName;
+    private const byte SupportedProtocolLevel = MqttProtocolConstants.ProtocolLevel;
 
     private readonly IClientConnection _connection;
     private readonly SessionManager _sessionManager;

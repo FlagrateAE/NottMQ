@@ -31,18 +31,17 @@ public class PacketEncoderDecoderTests
     {
         var original = new ConnectPacket
         {
-            ProtocolName = "MQTT",
-            ProtocolLevel = 4,
+            ProtocolName = MqttProtocolConstants.ProtocolName,
+            ProtocolLevel = MqttProtocolConstants.ProtocolLevel,
             CleanSession = true,
             KeepAliveSeconds = 30,
             ClientId = "client-12345",
-            Username = "admin",
-            Password = "secret-password",
-            HasWill = true,
-            WillQoS = MqttQoS.AtLeastOnce,
-            WillRetain = false,
-            WillTopic = "status/will",
-            WillMessage = Encoding.UTF8.GetBytes("offline")
+            Credentials = new MqttCredentials("admin", Encoding.UTF8.GetBytes("secret-password")),
+            Will = new MqttWill(
+                TopicName.Parse("status/will"),
+                Encoding.UTF8.GetBytes("offline"),
+                MqttQoS.AtLeastOnce,
+                Retain: false)
         };
 
         var decoded = Roundtrip(original);
@@ -65,14 +64,10 @@ public class PacketEncoderDecoderTests
     [Fact]
     public void PublishPacket_QoS0_Roundtrip_Matches()
     {
-        var original = new PublishPacket
-        {
-            Topic = TopicName.Parse("sensors/temperature"),
-            QualityOfService = MqttQoS.AtMostOnce,
-            Duplicate = false,
-            Retain = true,
-            Payload = Encoding.UTF8.GetBytes("24.5C")
-        };
+        var original = PublishPacket.CreateQoS0(
+            TopicName.Parse("sensors/temperature"),
+            Encoding.UTF8.GetBytes("24.5C"),
+            retain: true);
 
         var decoded = Roundtrip(original);
         decoded.Should().Be(original);
@@ -81,15 +76,12 @@ public class PacketEncoderDecoderTests
     [Fact]
     public void PublishPacket_QoS1_Roundtrip_Matches()
     {
-        var original = new PublishPacket
-        {
-            Topic = TopicName.Parse("sensors/temperature"),
-            PacketId = PacketId.Parse(42),
-            QualityOfService = MqttQoS.AtLeastOnce,
-            Duplicate = true,
-            Retain = false,
-            Payload = Encoding.UTF8.GetBytes("25.0C")
-        };
+        var original = PublishPacket.CreateQoS1(
+            TopicName.Parse("sensors/temperature"),
+            PacketId.Parse(42),
+            Encoding.UTF8.GetBytes("25.0C"),
+            duplicate: true,
+            retain: false);
 
         var decoded = Roundtrip(original);
         decoded.Should().Be(original);
@@ -98,12 +90,7 @@ public class PacketEncoderDecoderTests
     [Fact]
     public void PublishPacket_EmptyPayload_Roundtrip_Matches()
     {
-        var original = new PublishPacket
-        {
-            Topic = TopicName.Parse("sensors/ping"),
-            QualityOfService = MqttQoS.AtMostOnce,
-            Payload = ReadOnlyMemory<byte>.Empty
-        };
+        var original = PublishPacket.CreateQoS0(TopicName.Parse("sensors/ping"));
 
         var decoded = Roundtrip(original);
         decoded.Should().Be(original);

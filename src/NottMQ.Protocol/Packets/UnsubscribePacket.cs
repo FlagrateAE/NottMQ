@@ -5,14 +5,14 @@ namespace NottMQ.Protocol.Packets;
 /// <summary>
 /// MQTT UNSUBSCRIBE packet (OASIS MQTT v3.1.1, section 3.10).
 /// </summary>
-public record UnsubscribePacket : MqttPacket
+public sealed record UnsubscribePacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.Unsubscribe;
 
     public PacketId PacketId { get; init; }
     public IReadOnlyList<TopicFilter> Topics { get; init; } = Array.Empty<TopicFilter>();
 
-    public virtual bool Equals(UnsubscribePacket? other)
+    public bool Equals(UnsubscribePacket? other)
     {
         if (ReferenceEquals(null, other)) return false;
         if (ReferenceEquals(this, other)) return true;

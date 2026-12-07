@@ -5,14 +5,14 @@ namespace NottMQ.Protocol.Packets;
 /// <summary>
 /// MQTT SUBSCRIBE packet (OASIS MQTT v3.1.1, section 3.8).
 /// </summary>
-public record SubscribePacket : MqttPacket
+public sealed record SubscribePacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.Subscribe;
 
     public PacketId PacketId { get; init; }
     public IReadOnlyList<TopicSubscription> Subscriptions { get; init; } = Array.Empty<TopicSubscription>();
 
-    public virtual bool Equals(SubscribePacket? other)
+    public bool Equals(SubscribePacket? other)
     {
         if (ReferenceEquals(null, other)) return false;
         if (ReferenceEquals(this, other)) return true;

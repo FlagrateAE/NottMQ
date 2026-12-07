@@ -5,23 +5,59 @@ namespace NottMQ.Protocol.Packets;
 /// <summary>
 /// MQTT PUBLISH packet (OASIS MQTT v3.1.1, section 3.3).
 /// </summary>
-public record PublishPacket : MqttPacket
+public sealed record PublishPacket : MqttPacket
 {
+    private PublishPacket(
+        TopicName topic,
+        MqttQoS qualityOfService,
+        PacketId? packetId,
+        bool duplicate,
+        bool retain,
+        ReadOnlyMemory<byte> payload)
+    {
+        Topic = topic;
+        QualityOfService = qualityOfService;
+        PacketId = packetId;
+        Duplicate = duplicate;
+        Retain = retain;
+        Payload = payload;
+    }
+
     public override PacketType PacketType => PacketType.Publish;
 
-    public required TopicName Topic { get; init; }
-    public PacketId? PacketId { get; init; }
-    public MqttQoS QualityOfService { get; init; } = MqttQoS.AtMostOnce;
-    public bool Duplicate { get; init; }
-    public bool Retain { get; init; }
-    public ReadOnlyMemory<byte> Payload { get; init; } = ReadOnlyMemory<byte>.Empty;
+    public TopicName Topic { get; }
+    public MqttQoS QualityOfService { get; }
+    public PacketId? PacketId { get; }
+    public bool Duplicate { get; }
+    public bool Retain { get; }
+    public ReadOnlyMemory<byte> Payload { get; }
 
-    public virtual bool Equals(PublishPacket? other)
+    public static PublishPacket CreateQoS0(
+        TopicName topic,
+        ReadOnlyMemory<byte> payload = default,
+        bool retain = false)
+    {
+        ArgumentNullException.ThrowIfNull(topic);
+        return new PublishPacket(topic, MqttQoS.AtMostOnce, packetId: null, duplicate: false, retain, payload);
+    }
+
+    public static PublishPacket CreateQoS1(
+        TopicName topic,
+        PacketId packetId,
+        ReadOnlyMemory<byte> payload = default,
+        bool duplicate = false,
+        bool retain = false)
+    {
+        ArgumentNullException.ThrowIfNull(topic);
+        return new PublishPacket(topic, MqttQoS.AtLeastOnce, packetId, duplicate, retain, payload);
+    }
+
+    public bool Equals(PublishPacket? other)
     {
         if (ReferenceEquals(null, other)) return false;
         if (ReferenceEquals(this, other)) return true;
 
-        return Topic == other.Topic &&
+        return Topic.Equals(other.Topic) &&
                PacketId == other.PacketId &&
                QualityOfService == other.QualityOfService &&
                Duplicate == other.Duplicate &&
