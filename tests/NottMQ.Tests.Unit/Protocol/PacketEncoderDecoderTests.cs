@@ -230,6 +230,33 @@ public class PacketEncoderDecoderTests
             .WithMessage("*exceeds maximum allowed*");
     }
 
+    [Fact]
+    public void Encode_EmptyCollections_ThrowsMqttProtocolException()
+    {
+        var writer = new ArrayBufferWriter<byte>();
+
+        Action emptySub = () => MqttEncoder.Encode(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = []
+        }, writer);
+        emptySub.Should().Throw<NottMQ.Protocol.Exceptions.MqttProtocolException>();
+
+        Action emptySubAck = () => MqttEncoder.Encode(new SubAckPacket
+        {
+            PacketId = PacketId.Parse(1),
+            ReturnCodes = []
+        }, writer);
+        emptySubAck.Should().Throw<NottMQ.Protocol.Exceptions.MqttProtocolException>();
+
+        Action emptyUnsub = () => MqttEncoder.Encode(new UnsubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Topics = []
+        }, writer);
+        emptyUnsub.Should().Throw<NottMQ.Protocol.Exceptions.MqttProtocolException>();
+    }
+
     private static byte[] EncodeToBytes(MqttPacket packet)
     {
         var writer = new ArrayBufferWriter<byte>();

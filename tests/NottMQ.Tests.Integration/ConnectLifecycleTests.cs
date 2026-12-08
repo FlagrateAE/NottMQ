@@ -270,6 +270,28 @@ public class ConnectLifecycleTests
         bytesRead.Should().Be(0);
     }
 
+    [Fact]
+    public async Task Broker_StartTwiceThrows_AndStopWithoutStartOrWithActiveClient_CompletesCleanly()
+    {
+        await using var unstarted = new NottMQBroker(new BrokerOptions { Host = IPAddress.Loopback, Port = 0 });
+        await unstarted.StopAsync();
+
+        await using var broker = new NottMQBroker(new BrokerOptions { Host = IPAddress.Loopback, Port = 0 });
+        await broker.StartAsync();
+
+        Func<Task> secondStart = async () => await broker.StartAsync();
+        await secondStart.Should().ThrowAsync<InvalidOperationException>();
+
+        IMqttClient client = new MqttClientFactory().CreateMqttClient();
+        await client.ConnectAsync(new MqttClientOptionsBuilder()
+            .WithTcpServer(IPAddress.Loopback.ToString(), broker.Port)
+            .WithClientId("active-during-stop")
+            .Build());
+
+        await broker.StopAsync();
+        await broker.StopAsync();
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;
