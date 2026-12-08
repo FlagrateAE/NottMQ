@@ -40,4 +40,22 @@ public sealed class BrokerOptions
     /// Defaults to 250 milliseconds.
     /// </summary>
     public TimeSpan KeepAliveCheckInterval { get; set; } = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Time to wait for a PUBACK before retransmitting an unacknowledged QoS 1 PUBLISH packet.
+    /// Non-positive values disable background retransmission. Defaults to 5 seconds.
+    /// </summary>
+    public TimeSpan QoS1RetryInterval { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Interval at which the connection checks for due QoS 1 retransmissions.
+    /// Defaults to 250 milliseconds.
+    /// </summary>
+    public TimeSpan QoS1RetryCheckInterval { get; set; } = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Maximum number of QoS 1 retransmission attempts before dropping an unacknowledged message.
+    /// Defaults to 3.
+    /// </summary>
+    public int QoS1MaxRetries { get; set; } = 3;
 }

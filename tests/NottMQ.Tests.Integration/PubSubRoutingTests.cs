@@ -38,7 +38,7 @@ public class PubSubRoutingTests
     }
 
     [Fact]
-    public async Task Subscribe_ValidTopic_ReturnsSubAckGrantedQoS0()
+    public async Task Subscribe_QoS1Request_ReturnsSubAckGrantedQoS1()
     {
         await using NottMQBroker broker = await StartBrokerAsync();
         using IMqttClient client = await ConnectClientAsync(broker.Port, "it-sub-1");
@@ -48,7 +48,7 @@ public class PubSubRoutingTests
             MqttQualityOfServiceLevel.AtLeastOnce);
 
         result.Items.Should().ContainSingle();
-        result.Items.First().ResultCode.Should().Be(MqttClientSubscribeResultCode.GrantedQoS0);
+        result.Items.First().ResultCode.Should().Be(MqttClientSubscribeResultCode.GrantedQoS1);
 
         await client.DisconnectAsync();
     }

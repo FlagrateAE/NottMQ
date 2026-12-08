@@ -61,6 +61,7 @@ public sealed class TcpClientConnection : IClientConnection
             ? EnforceConnectTimeoutAsync(connectTimeoutCts.Token)
             : null;
         Task? watchdogTask = null;
+        Task? retryTask = null;
 
         try
         {
@@ -95,6 +96,11 @@ public sealed class TcpClientConnection : IClientConnection
                             if (_handler.Session.KeepAliveSeconds > 0)
                             {
                                 watchdogTask = RunKeepAliveWatchdogAsync(_handler.Session, linkedCts.Token);
+                            }
+
+                            if (_options.QoS1RetryInterval > TimeSpan.Zero)
+                            {
+                                retryTask = RunQoS1RetryLoopAsync(linkedCts.Token);
                             }
                         }
                     }
@@ -148,6 +154,12 @@ public sealed class TcpClientConnection : IClientConnection
             if (watchdogTask is not null)
             {
                 try { await watchdogTask.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+            }
+
+            if (retryTask is not null)
+            {
+                try { await retryTask.ConfigureAwait(false); }
                 catch (OperationCanceledException) { }
             }
 
@@ -270,6 +282,25 @@ public sealed class TcpClientConnection : IClientConnection
                     await CloseAsync("KeepAlive timeout", CancellationToken.None).ConfigureAwait(false);
                     break;
                 }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task RunQoS1RetryLoopAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(_options.QoS1RetryCheckInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                await _handler.ResendDueQoS1Async(
+                    DateTime.UtcNow,
+                    _options.QoS1RetryInterval,
+                    _options.QoS1MaxRetries,
+                    cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
