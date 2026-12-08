@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using NottMQ.Core.Configuration;
 using NottMQ.Server;
 
@@ -33,3 +34,6 @@ catch (OperationCanceledException)
 }
 
 await broker.StopAsync();
+
+[ExcludeFromCodeCoverage]
+internal partial class Program;

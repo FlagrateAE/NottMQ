@@ -123,4 +123,34 @@ public partial class ValidatedPrimitivesTests
 
     [GeneratedRegex(@"^[^+#]+$")]
     private static partial Regex TopicNameOracleRegex();
+
+    [Fact]
+    public void TopicName_And_TopicFilter_ParseAndEquality_WorkCorrectly()
+    {
+        Action invalidName = () => TopicName.Parse("a/+");
+        invalidName.Should().Throw<ArgumentException>();
+
+        Action invalidFilter = () => TopicFilter.Parse("a/#/b");
+        invalidFilter.Should().Throw<ArgumentException>();
+
+        TopicName n1 = TopicName.Parse("sensors/temp");
+        TopicName n2 = TopicName.Parse("sensors/temp");
+        TopicName n3 = TopicName.Parse("sensors/humidity");
+
+        n1.Equals((object)n2).Should().BeTrue();
+        n1.Equals("sensors/temp").Should().BeFalse();
+        (n1 == n2).Should().BeTrue();
+        (n1 != n3).Should().BeTrue();
+        n1.ToString().Should().Be("sensors/temp");
+
+        TopicFilter f1 = TopicFilter.Parse("sensors/+");
+        TopicFilter f2 = TopicFilter.Parse("sensors/+");
+        TopicFilter f3 = TopicFilter.Parse("sensors/#");
+
+        f1.Equals((object)f2).Should().BeTrue();
+        f1.Equals("sensors/+").Should().BeFalse();
+        (f1 == f2).Should().BeTrue();
+        (f1 != f3).Should().BeTrue();
+        f1.ToString().Should().Be("sensors/+");
+    }
 }

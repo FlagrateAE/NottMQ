@@ -95,4 +95,15 @@ public class PacketEqualityTests
         unsub.Equals(unsub with { Topics = [TopicFilter.Parse("a/c")] }).Should().BeFalse();
         unsub.GetHashCode().Should().Be((unsub with { }).GetHashCode());
     }
+
+    [Fact]
+    public void PacketType_Properties_ReturnExpectedValues()
+    {
+        new ConnectPacket { ClientId = "c1" }.PacketType.Should().Be(PacketType.Connect);
+        new PubAckPacket { PacketId = PacketId.Parse(1) }.PacketType.Should().Be(PacketType.PubAck);
+        new SubscribePacket { PacketId = PacketId.Parse(1), Subscriptions = [] }.PacketType.Should().Be(PacketType.Subscribe);
+        new UnsubscribePacket { PacketId = PacketId.Parse(1), Topics = [] }.PacketType.Should().Be(PacketType.Unsubscribe);
+        PingReqPacket.Instance.PacketType.Should().Be(PacketType.PingReq);
+        DisconnectPacket.Instance.PacketType.Should().Be(PacketType.Disconnect);
+    }
 }

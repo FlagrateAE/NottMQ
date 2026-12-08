@@ -131,4 +131,40 @@ public class ClientSessionTests
         emptyId.Should().Throw<ArgumentException>();
         nullTopic.Should().Throw<ArgumentNullException>();
     }
+
+    [Fact]
+    public void Properties_AndBrokerOptionsDefaults_AreExposed()
+    {
+        var connectedAt = new DateTime(2026, 2, 1, 12, 0, 0, DateTimeKind.Utc);
+        var session = new ClientSession("c-props", cleanSession: false, keepAliveSeconds: 30, new FakeClientConnection(), connectedAtUtc: connectedAt);
+
+        session.CleanSession.Should().BeFalse();
+        session.ConnectedAtUtc.Should().Be(connectedAt);
+
+        var options = new NottMQ.Core.Configuration.BrokerOptions();
+        options.Host.Should().Be(System.Net.IPAddress.Any);
+        options.Port.Should().Be(1883);
+        options.MaxPacketSize.Should().Be(1_048_576);
+        options.KeepAliveMultiplier.Should().Be(1.5);
+        options.ConnectTimeout.Should().Be(TimeSpan.FromSeconds(10));
+        options.KeepAliveCheckInterval.Should().Be(TimeSpan.FromMilliseconds(250));
+        options.QoS1RetryInterval.Should().Be(TimeSpan.FromSeconds(5));
+        options.QoS1RetryCheckInterval.Should().Be(TimeSpan.FromMilliseconds(250));
+        options.QoS1MaxRetries.Should().Be(3);
+    }
+
+    [Fact]
+    public void TrackQoS1Publish_WhenAllPacketIdsInflight_ThrowsInvalidOperationException()
+    {
+        var session = new ClientSession("c-full", cleanSession: true, keepAliveSeconds: 0, new FakeClientConnection());
+        TopicName topic = TopicName.Parse("a/b");
+
+        for (int i = 0; i < ushort.MaxValue; i++)
+        {
+            session.TrackQoS1Publish(topic, ReadOnlyMemory<byte>.Empty);
+        }
+
+        Action act = () => session.TrackQoS1Publish(topic, ReadOnlyMemory<byte>.Empty);
+        act.Should().Throw<InvalidOperationException>();
+    }
 }
