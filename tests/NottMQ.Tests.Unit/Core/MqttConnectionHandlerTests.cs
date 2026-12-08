@@ -724,4 +724,156 @@ public class MqttConnectionHandlerTests
         sent[1].Duplicate.Should().BeTrue();
         sent[1].PacketId.Should().Be(sent[0].PacketId);
     }
+
+    [Fact]
+    public void Constructor_AndHandlePacket_ValidateNullArguments()
+    {
+        Action nullConn = () => _ = new MqttConnectionHandler(null!, new SessionManager());
+        Action nullMgr = () => _ = new MqttConnectionHandler(new FakeClientConnection(), null!);
+        var handler = new MqttConnectionHandler(new FakeClientConnection(), new SessionManager());
+        Func<Task> nullPacket = () => handler.HandlePacketAsync(null!).AsTask();
+
+        nullConn.Should().Throw<ArgumentNullException>();
+        nullMgr.Should().Throw<ArgumentNullException>();
+        nullPacket.Should().ThrowAsync<ArgumentNullException>();
+    }
+
+    [Fact]
+    public async Task HandlePacket_PublishQoS0_FirstSubscriberDisconnected_StillDeliversToSecond()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var pubConn = new FakeClientConnection();
+        var subConn1 = new FakeClientConnection();
+        var subConn2 = new FakeClientConnection();
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        var subHandler1 = new MqttConnectionHandler(subConn1, sessions, trie);
+        var subHandler2 = new MqttConnectionHandler(subConn2, sessions, trie);
+
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub" });
+        await subHandler1.HandlePacketAsync(new ConnectPacket { ClientId = "sub-1" });
+        await subHandler2.HandlePacketAsync(new ConnectPacket { ClientId = "sub-2" });
+
+        await subHandler1.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtMostOnce)]
+        });
+        await subHandler2.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtMostOnce)]
+        });
+
+        // Remove sub-1 from SessionManager directly while leaving trie entry to simulate race.
+        sessions.RemoveSession("sub-1", subHandler1.Session!);
+
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS0(TopicName.Parse("sensors/temp"), "1"u8.ToArray()));
+
+        subConn2.SentPackets.OfType<PublishPacket>().Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task HandlePacket_PublishQoS1_WithRetain_ForwardsWithRetainFalse()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var pubConn = new FakeClientConnection();
+        var subConn = new FakeClientConnection();
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        var subHandler = new MqttConnectionHandler(subConn, sessions, trie);
+
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub" });
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "sub" });
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtLeastOnce)]
+        });
+
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS1(TopicName.Parse("sensors/temp"), PacketId.Parse(3), "9"u8.ToArray(), retain: true));
+
+        PublishPacket delivered = subConn.SentPackets.OfType<PublishPacket>().Should().ContainSingle().Subject;
+        delivered.Retain.Should().BeFalse();
+        delivered.QualityOfService.Should().Be(MqttQoS.AtLeastOnce);
+    }
+
+    [Fact]
+    public async Task HandlePacket_Subscribe_QoS2Request_StoresAtLeastOnceInTrie()
+    {
+        var conn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.ExactlyOnce)]
+        });
+
+        trie.Match(TopicName.Parse("sensors/temp"))
+            .Should().ContainSingle()
+            .Which.Should().Be(new TopicMatch("client-1", MqttQoS.AtLeastOnce));
+    }
+
+    [Fact]
+    public async Task HandlePacket_UnsubscribeMultipleFilters_RemovesAll()
+    {
+        var conn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions =
+            [
+                new TopicSubscription(TopicFilter.Parse("a/1"), MqttQoS.AtMostOnce),
+                new TopicSubscription(TopicFilter.Parse("a/2"), MqttQoS.AtMostOnce)
+            ]
+        });
+
+        await handler.HandlePacketAsync(new UnsubscribePacket
+        {
+            PacketId = PacketId.Parse(2),
+            Topics = [TopicFilter.Parse("a/1"), TopicFilter.Parse("a/2")]
+        });
+
+        trie.SubscriptionCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ResendDueQoS1Async_WhenNotConnectedOrNotDue_DoesNotSend()
+    {
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var time = new FakeTimeProvider(start);
+        var sessions = new SessionManager(time);
+        using var trie = new TopicTrie();
+
+        var conn = new FakeClientConnection();
+        var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        // Before CONNECT
+        await handler.ResendDueQoS1Async(start.UtcDateTime.AddMinutes(1), TimeSpan.FromSeconds(5), 3);
+        conn.SentPackets.Should().BeEmpty();
+
+        // Connected, not due yet
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "sub" });
+        handler.Session!.TrackQoS1Publish(TopicName.Parse("a/b"), "1"u8.ToArray());
+        await handler.ResendDueQoS1Async(start.UtcDateTime.AddSeconds(1), TimeSpan.FromSeconds(5), 3);
+        conn.SentPackets.Should().ContainSingle().Which.Should().BeOfType<ConnAckPacket>();
+
+        // After DISCONNECT
+        await handler.HandlePacketAsync(DisconnectPacket.Instance);
+        await handler.ResendDueQoS1Async(start.UtcDateTime.AddMinutes(1), TimeSpan.FromSeconds(5), 3);
+        conn.SentPackets.Should().ContainSingle();
+    }
 }
