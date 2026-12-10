@@ -33,6 +33,7 @@ public sealed class ClientSession
         ArgumentNullException.ThrowIfNull(connection);
 
         _timeProvider = timeProvider ?? TimeProvider.System;
+        Id = SessionId.New(clientId);
         ClientId = clientId;
         CleanSession = cleanSession;
         KeepAliveSeconds = keepAliveSeconds;
@@ -43,6 +44,7 @@ public sealed class ClientSession
         _lastActivityTicks = now.Ticks;
     }
 
+    public SessionId Id { get; }
     public string ClientId { get; }
     public bool CleanSession { get; }
     public ushort KeepAliveSeconds { get; }

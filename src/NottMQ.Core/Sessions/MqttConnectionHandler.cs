@@ -108,10 +108,8 @@ public sealed class MqttConnectionHandler
         if (session is not null)
         {
             Session = null;
-            if (_sessionManager.RemoveSession(session.ClientId, session))
-            {
-                _topicTrie.UnsubscribeAll(session.ClientId);
-            }
+            _sessionManager.RemoveSession(session.ClientId, session);
+            _topicTrie.UnsubscribeAll(session.Id);
         }
 
         return ValueTask.CompletedTask;
@@ -193,7 +191,7 @@ public sealed class MqttConnectionHandler
                 ? MqttQoS.AtMostOnce
                 : MqttQoS.AtLeastOnce;
 
-            _topicTrie.Subscribe(session.ClientId, subscription.TopicFilter, grantedQoS);
+            _topicTrie.Subscribe(session.Id, subscription.TopicFilter, grantedQoS);
             returnCodes[i] = grantedQoS == MqttQoS.AtMostOnce
                 ? SubscribeReturnCode.SuccessQoS0
                 : SubscribeReturnCode.SuccessQoS1;
@@ -215,7 +213,7 @@ public sealed class MqttConnectionHandler
     {
         foreach (TopicFilter filter in unsubscribe.Topics)
         {
-            _topicTrie.Unsubscribe(session.ClientId, filter);
+            _topicTrie.Unsubscribe(session.Id, filter);
         }
 
         await _connection.SendAsync(
@@ -242,7 +240,8 @@ public sealed class MqttConnectionHandler
 
             foreach (TopicMatch match in matches)
             {
-                if (!_sessionManager.TryGetSession(match.ClientId, out ClientSession? targetSession))
+                if (!_sessionManager.TryGetSession(match.SessionId.ClientId, out ClientSession? targetSession) ||
+                    targetSession.Id != match.SessionId)
                 {
                     continue;
                 }

@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using NottMQ.Core.Sessions;
 using NottMQ.Protocol.Primitives;
 
 namespace NottMQ.Core.Routing;
@@ -8,7 +9,7 @@ internal sealed class TopicTrieNode
     public Dictionary<string, TopicTrieNode>? Children { get; private set; }
     public TopicTrieNode? SingleLevelWildcard { get; set; }
     public TopicTrieNode? MultiLevelWildcard { get; set; }
-    public Dictionary<string, MqttQoS>? Subscribers { get; private set; }
+    public Dictionary<SessionId, MqttQoS>? Subscribers { get; private set; }
 
     public bool IsEmpty =>
         (Subscribers is null || Subscribers.Count == 0) &&
@@ -56,17 +57,17 @@ internal sealed class TopicTrieNode
         }
     }
 
-    public bool AddOrUpdateSubscriber(string clientId, MqttQoS qos)
+    public bool AddOrUpdateSubscriber(SessionId sessionId, MqttQoS qos)
     {
-        Subscribers ??= new Dictionary<string, MqttQoS>(StringComparer.Ordinal);
-        bool isNew = !Subscribers.ContainsKey(clientId);
-        Subscribers[clientId] = qos;
+        Subscribers ??= new Dictionary<SessionId, MqttQoS>();
+        bool isNew = !Subscribers.ContainsKey(sessionId);
+        Subscribers[sessionId] = qos;
         return isNew;
     }
 
-    public bool RemoveSubscriber(string clientId)
+    public bool RemoveSubscriber(SessionId sessionId)
     {
-        if (Subscribers is null || !Subscribers.Remove(clientId))
+        if (Subscribers is null || !Subscribers.Remove(sessionId))
         {
             return false;
         }

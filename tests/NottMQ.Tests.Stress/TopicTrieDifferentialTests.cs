@@ -1,5 +1,6 @@
 using FluentAssertions;
 using NottMQ.Core.Routing;
+using NottMQ.Core.Sessions;
 using NottMQ.Protocol.Primitives;
 
 namespace NottMQ.Tests.Stress;
@@ -84,17 +85,17 @@ public class TopicTrieDifferentialTests
         for (int step = 0; step < operations; step++)
         {
             int roll = rng.Next(100);
-            string client = Clients[rng.Next(Clients.Length)];
+            var sessionId = new SessionId(Clients[rng.Next(Clients.Length)], Guid.Empty);
 
             if (roll < 45)
             {
                 string filter = TopicFilters[rng.Next(TopicFilters.Length)];
                 MqttQoS qos = QoSLevels[rng.Next(QoSLevels.Length)];
 
-                bool oracleResult = oracle.TrySubscribe(client, filter, qos);
+                bool oracleResult = oracle.TrySubscribe(sessionId, filter, qos);
                 if (TopicFilter.TryCreate(filter, out TopicFilter? validFilter))
                 {
-                    trie.Subscribe(client, validFilter, qos);
+                    trie.Subscribe(sessionId, validFilter, qos);
                     oracleResult.Should().BeTrue($"step {step}: valid filter {filter}");
                 }
                 else
@@ -106,11 +107,11 @@ public class TopicTrieDifferentialTests
             {
                 string filter = TopicFilters[rng.Next(TopicFilters.Length)];
 
-                bool oracleResult = oracle.Unsubscribe(client, filter);
+                bool oracleResult = oracle.Unsubscribe(sessionId, filter);
                 if (TopicFilter.TryCreate(filter, out TopicFilter? validFilter))
                 {
-                    bool trieResult = trie.Unsubscribe(client, validFilter);
-                    trieResult.Should().Be(oracleResult, $"step {step}: unsubscribe {client} -> {filter}");
+                    bool trieResult = trie.Unsubscribe(sessionId, validFilter);
+                    trieResult.Should().Be(oracleResult, $"step {step}: unsubscribe {sessionId} -> {filter}");
                 }
                 else
                 {
@@ -119,9 +120,9 @@ public class TopicTrieDifferentialTests
             }
             else if (roll < 75)
             {
-                int trieRemoved = trie.UnsubscribeAll(client);
-                int oracleRemoved = oracle.UnsubscribeAll(client);
-                trieRemoved.Should().Be(oracleRemoved, $"step {step}: unsubscribeAll {client}");
+                int trieRemoved = trie.UnsubscribeAll(sessionId);
+                int oracleRemoved = oracle.UnsubscribeAll(sessionId);
+                trieRemoved.Should().Be(oracleRemoved, $"step {step}: unsubscribeAll {sessionId}");
             }
             else
             {
@@ -145,7 +146,8 @@ public class TopicTrieDifferentialTests
         // Unsubscribing every client must completely prune the trie back to root only.
         foreach (string client in Clients)
         {
-            trie.UnsubscribeAll(client).Should().Be(oracle.UnsubscribeAll(client));
+            var sessionId = new SessionId(client, Guid.Empty);
+            trie.UnsubscribeAll(sessionId).Should().Be(oracle.UnsubscribeAll(sessionId));
         }
 
         trie.SubscriptionCount.Should().Be(0);

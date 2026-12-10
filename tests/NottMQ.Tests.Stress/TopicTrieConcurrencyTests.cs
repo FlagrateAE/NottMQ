@@ -1,5 +1,6 @@
 using FluentAssertions;
 using NottMQ.Core.Routing;
+using NottMQ.Core.Sessions;
 using NottMQ.Protocol.Primitives;
 
 namespace NottMQ.Tests.Stress;
@@ -59,16 +60,17 @@ public class TopicTrieConcurrencyTests
                 barrier.SignalAndWait();
                 foreach ((int kind, string client, string filter, string topic, MqttQoS qos) in perThreadOps[t])
                 {
+                    var sessionId = new SessionId(client, Guid.Empty);
                     switch (kind)
                     {
                         case 0:
-                            trie.Subscribe(client, TopicFilter.Parse(filter), qos);
+                            trie.Subscribe(sessionId, TopicFilter.Parse(filter), qos);
                             break;
                         case 1:
-                            trie.Unsubscribe(client, TopicFilter.Parse(filter));
+                            trie.Unsubscribe(sessionId, TopicFilter.Parse(filter));
                             break;
                         case 2:
-                            trie.UnsubscribeAll(client);
+                            trie.UnsubscribeAll(sessionId);
                             break;
                         default:
                             trie.Match(TopicName.Parse(topic));
@@ -92,16 +94,17 @@ public class TopicTrieConcurrencyTests
         {
             foreach ((int kind, string client, string filter, _, MqttQoS qos) in perThreadOps[t])
             {
+                var sessionId = new SessionId(client, Guid.Empty);
                 switch (kind)
                 {
                     case 0:
-                        oracle.TrySubscribe(client, filter, qos);
+                        oracle.TrySubscribe(sessionId, filter, qos);
                         break;
                     case 1:
-                        oracle.Unsubscribe(client, filter);
+                        oracle.Unsubscribe(sessionId, filter);
                         break;
                     case 2:
-                        oracle.UnsubscribeAll(client);
+                        oracle.UnsubscribeAll(sessionId);
                         break;
                 }
             }
@@ -118,8 +121,8 @@ public class TopicTrieConcurrencyTests
         {
             for (int c = 0; c < 4; c++)
             {
-                string client = $"t{t}_c{c}";
-                trie.UnsubscribeAll(client).Should().Be(oracle.UnsubscribeAll(client));
+                var sessionId = new SessionId($"t{t}_c{c}", Guid.Empty);
+                trie.UnsubscribeAll(sessionId).Should().Be(oracle.UnsubscribeAll(sessionId));
             }
         }
 
