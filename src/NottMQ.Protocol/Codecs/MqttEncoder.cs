@@ -136,6 +136,11 @@ public static class MqttEncoder
 
     public static void EncodeConnAck(ConnAckPacket packet, IBufferWriter<byte> writer)
     {
+        if (!Enum.IsDefined(packet.ReturnCode))
+        {
+            throw new MqttProtocolException($"[MQTT-3.2.2-3] Invalid CONNACK return code: 0x{(byte)packet.ReturnCode:X2}.");
+        }
+
         if (packet.ReturnCode != ConnectReturnCode.Accepted && packet.SessionPresent)
         {
             throw new MqttProtocolException("[MQTT-3.2.2-4] If a server sends a CONNACK packet containing a non-zero return code it MUST set Session Present to 0.");
@@ -150,6 +155,11 @@ public static class MqttEncoder
 
     public static void EncodePublish(PublishPacket packet, IBufferWriter<byte> writer)
     {
+        if (!Enum.IsDefined(packet.QualityOfService))
+        {
+            throw new MqttProtocolException($"Invalid QoS {(byte)packet.QualityOfService} in PUBLISH.");
+        }
+
         PublishFlags flags = PublishFlags.None;
         if (packet.Duplicate) flags |= PublishFlags.Duplicate;
         flags |= (PublishFlags)(((byte)packet.QualityOfService & 0x03) << 1);
@@ -163,7 +173,9 @@ public static class MqttEncoder
         // Packet Identifier (if QoS > 0)
         if (packet.QualityOfService > MqttQoS.AtMostOnce)
         {
-            MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId!.Value.Value);
+            PacketId packetId = packet.PacketId!.Value;
+            EnsureValidPacketId(packetId);
+            MqttPrimitives.WriteUInt16(bodyWriter, packetId.Value);
         }
 
         // Payload
@@ -177,6 +189,7 @@ public static class MqttEncoder
 
     public static void EncodePubAck(PubAckPacket packet, IBufferWriter<byte> writer)
     {
+        EnsureValidPacketId(packet.PacketId);
         Span<byte> body = stackalloc byte[2];
         System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(body, packet.PacketId.Value);
         WritePacket(PacketType.PubAck, 0x00, body, writer);
@@ -189,11 +202,17 @@ public static class MqttEncoder
             throw new MqttProtocolException("[MQTT-3.8.3-3] The payload of a SUBSCRIBE packet MUST contain at least one Topic Filter / QoS pair.");
         }
 
+        EnsureValidPacketId(packet.PacketId);
         var bodyWriter = GetOrCreateBodyWriter();
         MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId.Value);
 
         foreach (var sub in packet.Subscriptions)
         {
+            if (!Enum.IsDefined(sub.RequestedQoS))
+            {
+                throw new MqttProtocolException($"Invalid QoS {(byte)sub.RequestedQoS} in SUBSCRIBE.");
+            }
+
             MqttPrimitives.WriteString(bodyWriter, sub.TopicFilter.Value);
             Span<byte> qosSpan = bodyWriter.GetSpan(1);
             qosSpan[0] = (byte)sub.RequestedQoS;
@@ -211,11 +230,17 @@ public static class MqttEncoder
             throw new MqttProtocolException("SUBACK must contain at least one return code.");
         }
 
+        EnsureValidPacketId(packet.PacketId);
         var bodyWriter = GetOrCreateBodyWriter();
         MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId.Value);
 
         foreach (var code in packet.ReturnCodes)
         {
+            if (!Enum.IsDefined(code))
+            {
+                throw new MqttProtocolException($"[MQTT-3.9.3-2] Invalid SUBACK return code: 0x{(byte)code:X2}.");
+            }
+
             Span<byte> codeSpan = bodyWriter.GetSpan(1);
             codeSpan[0] = (byte)code;
             bodyWriter.Advance(1);
@@ -231,6 +256,7 @@ public static class MqttEncoder
             throw new MqttProtocolException("[MQTT-3.10.3-2] The payload of an UNSUBSCRIBE packet MUST contain at least one Topic Filter.");
         }
 
+        EnsureValidPacketId(packet.PacketId);
         var bodyWriter = GetOrCreateBodyWriter();
         MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId.Value);
 
@@ -245,9 +271,18 @@ public static class MqttEncoder
 
     public static void EncodeUnsubAck(UnsubAckPacket packet, IBufferWriter<byte> writer)
     {
+        EnsureValidPacketId(packet.PacketId);
         Span<byte> body = stackalloc byte[2];
         System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(body, packet.PacketId.Value);
         WritePacket(PacketType.UnsubAck, 0x00, body, writer);
+    }
+
+    private static void EnsureValidPacketId(PacketId packetId)
+    {
+        if (packetId.Value == 0)
+        {
+            throw new MqttProtocolException("[MQTT-2.3.1-1] Packet Identifier MUST be non-zero.");
+        }
     }
 
     private static void EncodeHeaderOnly(PacketType type, byte flags, IBufferWriter<byte> writer)
@@ -257,6 +292,12 @@ public static class MqttEncoder
 
     private static void WritePacket(PacketType type, byte flags, ReadOnlySpan<byte> body, IBufferWriter<byte> writer)
     {
+        const int MaxRemainingLength = 268_435_455;
+        if (body.Length > MaxRemainingLength)
+        {
+            throw new MqttProtocolException($"Packet body length {body.Length} exceeds MQTT maximum ({MaxRemainingLength} bytes).");
+        }
+
         byte firstByte = (byte)(((byte)type << 4) | (flags & 0x0F));
         Span<byte> headerByteSpan = writer.GetSpan(1);
         headerByteSpan[0] = firstByte;

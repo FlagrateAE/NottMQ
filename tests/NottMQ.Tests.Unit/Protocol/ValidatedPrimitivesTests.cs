@@ -153,4 +153,26 @@ public partial class ValidatedPrimitivesTests
         (f1 != f3).Should().BeTrue();
         f1.ToString().Should().Be("sensors/+");
     }
+
+    [Fact]
+    public void TopicNameAndFilter_RejectOversizedUtf8AndUnpairedSurrogates()
+    {
+        string maxValid = new('a', ushort.MaxValue);
+        TopicName.TryCreate(maxValid, out _).Should().BeTrue();
+        TopicFilter.TryCreate(maxValid, out _).Should().BeTrue();
+
+        string tooLongAscii = new('a', ushort.MaxValue + 1);
+        TopicName.TryCreate(tooLongAscii, out _).Should().BeFalse();
+        TopicFilter.TryCreate(tooLongAscii, out _).Should().BeFalse();
+
+        // 21,846 3-byte UTF-8 characters = 65,538 bytes > 65,535.
+        string tooLongMultibyte = new('\u2603', 21_846);
+        TopicName.TryCreate(tooLongMultibyte, out _).Should().BeFalse();
+        TopicFilter.TryCreate(tooLongMultibyte, out _).Should().BeFalse();
+
+        TopicName.TryCreate("a\uD800", out _).Should().BeFalse();
+        TopicFilter.TryCreate("a\uD800/+", out _).Should().BeFalse();
+        TopicName.TryCreate("a\uDC00", out _).Should().BeFalse();
+        TopicFilter.TryCreate("a/\uD83D\uDE00", out _).Should().BeTrue();
+    }
 }

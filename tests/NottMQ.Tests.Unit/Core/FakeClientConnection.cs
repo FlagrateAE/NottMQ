@@ -15,12 +15,20 @@ internal sealed class FakeClientConnection : IClientConnection
     public bool IsClosed { get; private set; }
     public string? CloseReason { get; private set; }
     public int CloseCount { get; private set; }
+    public bool ThrowOnPublish { get; set; }
+    public CancellationToken LastSendCancellationToken { get; private set; }
 
     public ValueTask SendAsync(MqttPacket packet, CancellationToken cancellationToken = default)
     {
+        LastSendCancellationToken = cancellationToken;
         if (IsClosed)
         {
             return ValueTask.CompletedTask;
+        }
+
+        if (ThrowOnPublish && packet is PublishPacket)
+        {
+            throw new InvalidOperationException("Simulated subscriber send failure.");
         }
 
         SentPackets.Add(packet);

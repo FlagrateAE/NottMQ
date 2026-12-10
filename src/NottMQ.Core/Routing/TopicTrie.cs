@@ -1,16 +1,17 @@
+using NottMQ.Core.Sessions;
 using NottMQ.Protocol.Primitives;
 
 namespace NottMQ.Core.Routing;
 
 /// <summary>
 /// Thread-safe MQTT Topic Trie supporting '+' and '#' wildcards, OASIS §4.7 '$' isolation,
-/// and per-client max-QoS deduplication.
+/// and per-session max-QoS deduplication.
 /// </summary>
 public sealed class TopicTrie : IDisposable
 {
     private readonly ReaderWriterLockSlim _lock = new(LockRecursionPolicy.NoRecursion);
     private readonly TopicTrieNode _root = new();
-    private readonly Dictionary<string, HashSet<TopicFilter>> _clientFilters = new(StringComparer.Ordinal);
+    private readonly Dictionary<SessionId, HashSet<TopicFilter>> _clientFilters = new();
 
     private int _nodeCount = 1; // Includes root node.
     private int _subscriptionCount;
@@ -51,12 +52,12 @@ public sealed class TopicTrie : IDisposable
     }
 
     /// <summary>
-    /// Registers or updates a client subscription for the specified validated topic filter.
+    /// Registers or updates a session subscription for the specified validated topic filter.
     /// Returns <c>true</c> if a new subscription was added, or <c>false</c> if an existing subscription's QoS was updated.
     /// </summary>
-    public bool Subscribe(string clientId, TopicFilter topicFilter, MqttQoS qos)
+    public bool Subscribe(SessionId sessionId, TopicFilter topicFilter, MqttQoS qos)
     {
-        ArgumentException.ThrowIfNullOrEmpty(clientId);
+        ArgumentException.ThrowIfNullOrEmpty(sessionId.ClientId);
         ArgumentNullException.ThrowIfNull(topicFilter);
 
         if (qos is < MqttQoS.AtMostOnce or > MqttQoS.ExactlyOnce)
@@ -105,15 +106,15 @@ public sealed class TopicTrie : IDisposable
                 }
             }
 
-            bool added = current.AddOrUpdateSubscriber(clientId, qos);
+            bool added = current.AddOrUpdateSubscriber(sessionId, qos);
             if (added)
             {
                 _subscriptionCount++;
 
-                if (!_clientFilters.TryGetValue(clientId, out HashSet<TopicFilter>? filters))
+                if (!_clientFilters.TryGetValue(sessionId, out HashSet<TopicFilter>? filters))
                 {
                     filters = new HashSet<TopicFilter>();
-                    _clientFilters[clientId] = filters;
+                    _clientFilters[sessionId] = filters;
                 }
 
                 filters.Add(topicFilter);
@@ -133,28 +134,28 @@ public sealed class TopicTrie : IDisposable
     }
 
     /// <summary>
-    /// Removes a client subscription for the specified validated topic filter and prunes empty trie nodes.
+    /// Removes a session subscription for the specified validated topic filter and prunes empty trie nodes.
     /// Returns <c>true</c> if the subscription existed and was removed.
     /// </summary>
-    public bool Unsubscribe(string clientId, TopicFilter topicFilter)
+    public bool Unsubscribe(SessionId sessionId, TopicFilter topicFilter)
     {
-        ArgumentException.ThrowIfNullOrEmpty(clientId);
+        ArgumentException.ThrowIfNullOrEmpty(sessionId.ClientId);
         ArgumentNullException.ThrowIfNull(topicFilter);
 
         _lock.EnterWriteLock();
         try
         {
-            if (!UnsubscribeInternal(clientId, topicFilter))
+            if (!UnsubscribeInternal(sessionId, topicFilter))
             {
                 return false;
             }
 
-            if (_clientFilters.TryGetValue(clientId, out HashSet<TopicFilter>? filters))
+            if (_clientFilters.TryGetValue(sessionId, out HashSet<TopicFilter>? filters))
             {
                 filters.Remove(topicFilter);
                 if (filters.Count == 0)
                 {
-                    _clientFilters.Remove(clientId);
+                    _clientFilters.Remove(sessionId);
                 }
             }
 
@@ -172,17 +173,17 @@ public sealed class TopicTrie : IDisposable
     }
 
     /// <summary>
-    /// Removes all subscriptions belonging to <paramref name="clientId"/> and prunes empty trie nodes.
+    /// Removes all subscriptions belonging to <paramref name="sessionId"/> and prunes empty trie nodes.
     /// Returns the number of subscriptions removed.
     /// </summary>
-    public int UnsubscribeAll(string clientId)
+    public int UnsubscribeAll(SessionId sessionId)
     {
-        ArgumentException.ThrowIfNullOrEmpty(clientId);
+        ArgumentException.ThrowIfNullOrEmpty(sessionId.ClientId);
 
         _lock.EnterWriteLock();
         try
         {
-            if (!_clientFilters.Remove(clientId, out HashSet<TopicFilter>? filters))
+            if (!_clientFilters.Remove(sessionId, out HashSet<TopicFilter>? filters))
             {
                 return 0;
             }
@@ -190,7 +191,7 @@ public sealed class TopicTrie : IDisposable
             int removed = 0;
             foreach (TopicFilter topicFilter in filters)
             {
-                if (UnsubscribeInternal(clientId, topicFilter))
+                if (UnsubscribeInternal(sessionId, topicFilter))
                 {
                     removed++;
                 }
@@ -210,7 +211,7 @@ public sealed class TopicTrie : IDisposable
     }
 
     /// <summary>
-    /// Finds all clients matching the specified validated topic name, deduplicating by ClientId
+    /// Finds all sessions matching the specified validated topic name, deduplicating by <see cref="SessionId"/>
     /// with the maximum granted QoS across overlapping subscriptions ([MQTT-3.3.5-1]).
     /// </summary>
     public IReadOnlyList<TopicMatch> Match(TopicName topicName)
@@ -220,7 +221,7 @@ public sealed class TopicTrie : IDisposable
         IReadOnlyList<string> levels = topicName.Levels;
         bool isSystemTopic = topicName.IsSystemTopic;
 
-        var matched = new Dictionary<string, MqttQoS>(StringComparer.Ordinal);
+        var matched = new Dictionary<SessionId, MqttQoS>();
 
         _lock.EnterReadLock();
         try
@@ -239,9 +240,9 @@ public sealed class TopicTrie : IDisposable
 
         var results = new TopicMatch[matched.Count];
         int index = 0;
-        foreach ((string clientId, MqttQoS qos) in matched)
+        foreach ((SessionId sessionId, MqttQoS qos) in matched)
         {
-            results[index++] = new TopicMatch(clientId, qos);
+            results[index++] = new TopicMatch(sessionId, qos);
         }
 
         return results;
@@ -255,7 +256,7 @@ public sealed class TopicTrie : IDisposable
         }
     }
 
-    private bool UnsubscribeInternal(string clientId, TopicFilter topicFilter)
+    private bool UnsubscribeInternal(SessionId sessionId, TopicFilter topicFilter)
     {
         IReadOnlyList<string> levels = topicFilter.Levels;
         var path = new List<(TopicTrieNode Parent, string Level, TopicTrieNode Child)>(levels.Count);
@@ -302,7 +303,7 @@ public sealed class TopicTrie : IDisposable
             }
         }
 
-        if (!current.RemoveSubscriber(clientId))
+        if (!current.RemoveSubscriber(sessionId))
         {
             return false;
         }
@@ -340,7 +341,7 @@ public sealed class TopicTrie : IDisposable
         TopicTrieNode root,
         IReadOnlyList<string> levels,
         bool isSystemTopic,
-        Dictionary<string, MqttQoS> matched)
+        Dictionary<SessionId, MqttQoS> matched)
     {
         var stack = new Stack<(TopicTrieNode Node, int Depth)>();
         stack.Push((root, 0));
@@ -379,7 +380,7 @@ public sealed class TopicTrie : IDisposable
     {
         int actualNodes = 0;
         int actualSubscriptions = 0;
-        var actualClientFilters = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var actualClientFilters = new Dictionary<SessionId, HashSet<string>>();
 
         var stack = new Stack<(TopicTrieNode Node, bool IsRoot, string? FilterPath)>();
         stack.Push((_root, true, null));
@@ -402,12 +403,12 @@ public sealed class TopicTrie : IDisposable
                 }
 
                 actualSubscriptions += node.Subscribers.Count;
-                foreach (string clientId in node.Subscribers.Keys)
+                foreach (SessionId sessionId in node.Subscribers.Keys)
                 {
-                    if (!actualClientFilters.TryGetValue(clientId, out HashSet<string>? set))
+                    if (!actualClientFilters.TryGetValue(sessionId, out HashSet<string>? set))
                     {
                         set = new HashSet<string>(StringComparer.Ordinal);
-                        actualClientFilters[clientId] = set;
+                        actualClientFilters[sessionId] = set;
                     }
 
                     set.Add(filterPath);
@@ -451,29 +452,29 @@ public sealed class TopicTrie : IDisposable
             throw new InvalidOperationException($"TopicTrie invariant violated: _clientFilters.Count={_clientFilters.Count}, actual={actualClientFilters.Count}.");
         }
 
-        foreach ((string clientId, HashSet<string> expectedFilters) in actualClientFilters)
+        foreach ((SessionId sessionId, HashSet<string> expectedFilters) in actualClientFilters)
         {
-            if (!_clientFilters.TryGetValue(clientId, out HashSet<TopicFilter>? storedFilters) ||
+            if (!_clientFilters.TryGetValue(sessionId, out HashSet<TopicFilter>? storedFilters) ||
                 storedFilters.Count != expectedFilters.Count ||
                 !storedFilters.All(f => expectedFilters.Contains(f.Value)))
             {
-                throw new InvalidOperationException($"TopicTrie invariant violated: _clientFilters mismatch for client '{clientId}'.");
+                throw new InvalidOperationException($"TopicTrie invariant violated: _clientFilters mismatch for session '{sessionId}'.");
             }
         }
     }
 
-    private static void CollectSubscribers(TopicTrieNode node, Dictionary<string, MqttQoS> matched)
+    private static void CollectSubscribers(TopicTrieNode node, Dictionary<SessionId, MqttQoS> matched)
     {
         if (node.Subscribers is null)
         {
             return;
         }
 
-        foreach ((string clientId, MqttQoS qos) in node.Subscribers)
+        foreach ((SessionId sessionId, MqttQoS qos) in node.Subscribers)
         {
-            if (!matched.TryGetValue(clientId, out MqttQoS existingQos) || qos > existingQos)
+            if (!matched.TryGetValue(sessionId, out MqttQoS existingQos) || qos > existingQos)
             {
-                matched[clientId] = qos;
+                matched[sessionId] = qos;
             }
         }
     }

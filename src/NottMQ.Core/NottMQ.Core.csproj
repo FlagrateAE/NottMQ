@@ -13,6 +13,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="NottMQ.Tests.Unit" />
     <InternalsVisibleTo Include="NottMQ.Tests.Stress" />
+    <InternalsVisibleTo Include="NottMQ.Tests.Integration" />
   </ItemGroup>
 
 </Project>

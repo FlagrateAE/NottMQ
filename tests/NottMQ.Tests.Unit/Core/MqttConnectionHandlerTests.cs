@@ -249,7 +249,7 @@ public class MqttConnectionHandlerTests
         var handler = new MqttConnectionHandler(conn, sessions, trie);
 
         await handler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
-        trie.Subscribe("client-1", TopicFilter.Parse("sensors/+/temp"), MqttQoS.AtMostOnce);
+        trie.Subscribe(handler.Session!.Id, TopicFilter.Parse("sensors/+/temp"), MqttQoS.AtMostOnce);
         trie.SubscriptionCount.Should().Be(1);
 
         await handler.OnDisconnectedAsync();
@@ -258,7 +258,40 @@ public class MqttConnectionHandlerTests
     }
 
     [Fact]
-    public async Task OnDisconnectedAsync_AfterSessionTakeover_DoesNotRemoveNewSessionSubscriptions()
+    public async Task SessionTakeover_WithCleanSession_DoesNotDeliverOldSubscriptionsToNewConnection()
+    {
+        var oldConn = new FakeClientConnection();
+        var newConn = new FakeClientConnection();
+        var pubConn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var oldHandler = new MqttConnectionHandler(oldConn, sessions, trie);
+        await oldHandler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+        await oldHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtMostOnce)]
+        });
+
+        var newHandler = new MqttConnectionHandler(newConn, sessions, trie);
+        await newHandler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+
+        // New connection never subscribed; publishing must not deliver to it even before old cleanup runs.
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "publisher" });
+        await pubHandler.HandlePacketAsync(PublishPacket.CreateQoS0(TopicName.Parse("sensors/temp"), "42"u8.ToArray()));
+
+        newConn.SentPackets.Should().ContainSingle(p => p is ConnAckPacket);
+
+        await oldHandler.OnDisconnectedAsync();
+
+        trie.SubscriptionCount.Should().Be(0);
+        sessions.ActiveSessionCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task OnDisconnectedAsync_AfterNewSessionSubscribes_DoesNotRemoveNewSessionSubscriptions()
     {
         var oldConn = new FakeClientConnection();
         var newConn = new FakeClientConnection();
@@ -267,16 +300,79 @@ public class MqttConnectionHandlerTests
 
         var oldHandler = new MqttConnectionHandler(oldConn, sessions, trie);
         await oldHandler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
-        trie.Subscribe("client-1", TopicFilter.Parse("sensors/temp"), MqttQoS.AtMostOnce);
+        await oldHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtMostOnce)]
+        });
 
         var newHandler = new MqttConnectionHandler(newConn, sessions, trie);
         await newHandler.HandlePacketAsync(new ConnectPacket { ClientId = "client-1" });
+        await newHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(2),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("sensors/temp"), MqttQoS.AtLeastOnce)]
+        });
 
-        // Old connection finishes disconnecting after takeover; new session's subscriptions must remain.
+        // Old connection finishes disconnecting after new session subscribed; new session's subscription must remain.
         await oldHandler.OnDisconnectedAsync();
 
         trie.SubscriptionCount.Should().Be(1);
+        trie.Match(TopicName.Parse("sensors/temp"))
+            .Should().ContainSingle()
+            .Which.Should().Be(new TopicMatch(newHandler.Session!.Id, MqttQoS.AtLeastOnce));
         sessions.ActiveSessionCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ConcurrentDisconnectAndReconnect_SameClientId_PreservesNewSessionSubscription()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        TopicFilter filter = TopicFilter.Parse("race/topic");
+        TopicName topic = TopicName.Parse("race/topic");
+
+        var pubHandler = new MqttConnectionHandler(new FakeClientConnection(), sessions, trie);
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "publisher" });
+
+        for (int iteration = 0; iteration < 200; iteration++)
+        {
+            var oldConn = new FakeClientConnection();
+            var oldHandler = new MqttConnectionHandler(oldConn, sessions, trie);
+            await oldHandler.HandlePacketAsync(new ConnectPacket { ClientId = "reconnecting-client" });
+            await oldHandler.HandlePacketAsync(new SubscribePacket
+            {
+                PacketId = PacketId.Parse(1),
+                Subscriptions = [new TopicSubscription(filter, MqttQoS.AtMostOnce)]
+            });
+
+            var newConn = new FakeClientConnection();
+            var newHandler = new MqttConnectionHandler(newConn, sessions, trie);
+
+            using var barrier = new Barrier(2);
+            Task disconnectTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                await oldHandler.OnDisconnectedAsync();
+            });
+            Task reconnectTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                await newHandler.HandlePacketAsync(new ConnectPacket { ClientId = "reconnecting-client" });
+                await newHandler.HandlePacketAsync(new SubscribePacket
+                {
+                    PacketId = PacketId.Parse(2),
+                    Subscriptions = [new TopicSubscription(filter, MqttQoS.AtMostOnce)]
+                });
+            });
+
+            await Task.WhenAll(disconnectTask, reconnectTask);
+
+            await pubHandler.HandlePacketAsync(PublishPacket.CreateQoS0(topic, new byte[] { 1 }));
+            newConn.SentPackets.OfType<PublishPacket>().Should().ContainSingle($"iteration {iteration} lost subscription");
+
+            await newHandler.OnDisconnectedAsync();
+        }
     }
 
     [Fact]
@@ -300,7 +396,7 @@ public class MqttConnectionHandlerTests
         trie.SubscriptionCount.Should().Be(1);
         trie.Match(TopicName.Parse("sensors/room1/temp"))
             .Should().ContainSingle()
-            .Which.Should().Be(new TopicMatch("client-1", MqttQoS.AtLeastOnce));
+            .Which.Should().Be(new TopicMatch(handler.Session!.Id, MqttQoS.AtLeastOnce));
 
         conn.SentPackets.Should().HaveCount(2);
         conn.SentPackets[1].Should().BeEquivalentTo(new SubAckPacket
@@ -819,7 +915,150 @@ public class MqttConnectionHandlerTests
 
         trie.Match(TopicName.Parse("sensors/temp"))
             .Should().ContainSingle()
-            .Which.Should().Be(new TopicMatch("client-1", MqttQoS.AtLeastOnce));
+            .Which.Should().Be(new TopicMatch(handler.Session!.Id, MqttQoS.AtLeastOnce));
+    }
+
+    [Fact]
+    public async Task HandlePacket_Publish_WhenOneSubscriberSendThrows_StillDeliversToOtherSubscribers()
+    {
+        var failingConn = new FakeClientConnection { ThrowOnPublish = true };
+        var healthyConn = new FakeClientConnection();
+        var pubConn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var failingHandler = new MqttConnectionHandler(failingConn, sessions, trie);
+        await failingHandler.HandlePacketAsync(new ConnectPacket { ClientId = "a-failing" });
+        await failingHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("alerts/test"), MqttQoS.AtMostOnce)]
+        });
+
+        var healthyHandler = new MqttConnectionHandler(healthyConn, sessions, trie);
+        await healthyHandler.HandlePacketAsync(new ConnectPacket { ClientId = "z-healthy" });
+        await healthyHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(2),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("alerts/test"), MqttQoS.AtMostOnce)]
+        });
+
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "publisher" });
+
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS0(TopicName.Parse("alerts/test"), new byte[] { 1, 2, 3 }));
+
+        healthyConn.SentPackets.OfType<PublishPacket>().Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task HandlePacket_Publish_DoesNotForwardPublisherCancellationTokenToSubscribers()
+    {
+        var subConn = new FakeClientConnection();
+        var pubConn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var subHandler = new MqttConnectionHandler(subConn, sessions, trie);
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "sub-1" });
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("alerts/ct"), MqttQoS.AtMostOnce)]
+        });
+
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub-1" });
+
+        using var pubCts = new CancellationTokenSource();
+        pubCts.Cancel();
+
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS0(TopicName.Parse("alerts/ct"), new byte[] { 1 }),
+            pubCts.Token);
+
+        subConn.LastSendCancellationToken.CanBeCanceled.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("Disconnect")]
+    [InlineData("DuplicateConnect")]
+    [InlineData("ServerOnlyPacket")]
+    [InlineData("UnsupportedProtocolLevel")]
+    [InlineData("RejectedClientId")]
+    [InlineData("NonConnectFirstPacket")]
+    [InlineData("Takeover")]
+    public async Task ClosedConnection_IgnoresSubsequentSubscribeAndPublish(string closeTrigger)
+    {
+        var conn = new FakeClientConnection();
+        var otherConn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        var otherHandler = new MqttConnectionHandler(otherConn, sessions, trie);
+        await otherHandler.HandlePacketAsync(new ConnectPacket { ClientId = "observer" });
+        await otherHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(99),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("y/t"), MqttQoS.AtMostOnce)]
+        });
+        int initialObserverPackets = otherConn.SentPackets.Count;
+
+        switch (closeTrigger)
+        {
+            case "Disconnect":
+                await handler.HandlePacketAsync(new ConnectPacket { ClientId = "c1" });
+                await handler.HandlePacketAsync(DisconnectPacket.Instance);
+                break;
+
+            case "DuplicateConnect":
+                await handler.HandlePacketAsync(new ConnectPacket { ClientId = "c1" });
+                await handler.HandlePacketAsync(new ConnectPacket { ClientId = "c1" });
+                break;
+
+            case "ServerOnlyPacket":
+                await handler.HandlePacketAsync(new ConnectPacket { ClientId = "c1" });
+                await handler.HandlePacketAsync(PingRespPacket.Instance);
+                break;
+
+            case "UnsupportedProtocolLevel":
+                await handler.HandlePacketAsync(new ConnectPacket { ClientId = "c1", ProtocolLevel = 3 });
+                break;
+
+            case "RejectedClientId":
+                await handler.HandlePacketAsync(new ConnectPacket { ClientId = string.Empty, CleanSession = false });
+                break;
+
+            case "NonConnectFirstPacket":
+                await handler.HandlePacketAsync(PingReqPacket.Instance);
+                break;
+
+            case "Takeover":
+                await handler.HandlePacketAsync(new ConnectPacket { ClientId = "c1" });
+                var replacementHandler = new MqttConnectionHandler(new FakeClientConnection(), sessions, trie);
+                await replacementHandler.HandlePacketAsync(new ConnectPacket { ClientId = "c1" });
+                break;
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(closeTrigger), closeTrigger, null);
+        }
+
+        handler.IsClosed.Should().BeTrue();
+        conn.IsClosed.Should().BeTrue();
+        int sentBefore = conn.SentPackets.Count;
+
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("z/t"), MqttQoS.AtMostOnce)]
+        });
+        await handler.HandlePacketAsync(PublishPacket.CreateQoS0(TopicName.Parse("y/t"), new byte[] { 1 }));
+
+        conn.SentPackets.Count.Should().Be(sentBefore);
+        trie.Match(TopicName.Parse("z/t")).Should().BeEmpty();
+        otherConn.SentPackets.Count.Should().Be(initialObserverPackets);
     }
 
     [Fact]

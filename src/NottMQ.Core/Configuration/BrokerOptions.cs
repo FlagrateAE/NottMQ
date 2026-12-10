@@ -58,4 +58,10 @@ public sealed class BrokerOptions
     /// Defaults to 3.
     /// </summary>
     public int QoS1MaxRetries { get; set; } = 3;
+
+    /// <summary>
+    /// Maximum estimated bytes queued for outbound transmission on a single connection before
+    /// QoS 0 PUBLISH packets are dropped. Non-positive values disable the byte cap. Defaults to 16 MiB.
+    /// </summary>
+    public int MaxOutboundQueueBytes { get; set; } = 16 * 1024 * 1024;
 }

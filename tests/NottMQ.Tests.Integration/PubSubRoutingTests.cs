@@ -1,11 +1,16 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using FluentAssertions;
 using MQTTnet;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
 using NottMQ.Core.Configuration;
+using NottMQ.Protocol.Codecs;
+using NottMQ.Protocol.Packets;
+using NottMQ.Protocol.Primitives;
 using NottMQ.Server;
 
 namespace NottMQ.Tests.Integration;
@@ -264,5 +269,146 @@ public class PubSubRoutingTests
 
         await publisher.PublishStringAsync("devices/dev1/state", "online", MqttQualityOfServiceLevel.AtMostOnce);
         await publisher.DisconnectAsync();
+    }
+
+    [Fact]
+    public async Task SlowSubscriber_DoesNotStallPublisherOrHealthySubscriber()
+    {
+        var options = new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0,
+            MaxOutboundQueueBytes = 2 * 1024 * 1024
+        };
+        await using var broker = new NottMQBroker(options);
+        await broker.StartAsync();
+
+        // Raw TCP subscriber that connects, subscribes, and then never reads from its socket.
+        using var slowTcp = new TcpClient { ReceiveBufferSize = 4096 };
+        await slowTcp.ConnectAsync("127.0.0.1", broker.Port);
+        await using NetworkStream slowStream = slowTcp.GetStream();
+
+        await SendPacketAsync(slowStream, new ConnectPacket { ClientId = "it-slow-sub", KeepAliveSeconds = 0 });
+        await SendPacketAsync(slowStream, new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("bulk/stream"), MqttQoS.AtMostOnce)]
+        });
+
+        // Wait until subscription is registered before publishing.
+        DateTime subDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (broker.TopicTrie.SubscriptionCount < 1 && DateTime.UtcNow < subDeadline)
+        {
+            await Task.Delay(10);
+        }
+
+        using IMqttClient healthySub = await ConnectClientAsync(broker.Port, "it-healthy-sub");
+        int healthyReceived = 0;
+        var allHealthyReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        const int messageCount = 200;
+
+        healthySub.ApplicationMessageReceivedAsync += _ =>
+        {
+            if (Interlocked.Increment(ref healthyReceived) == messageCount)
+            {
+                allHealthyReceived.TrySetResult();
+            }
+
+            return Task.CompletedTask;
+        };
+
+        await healthySub.SubscribeAsync("bulk/stream", MqttQualityOfServiceLevel.AtMostOnce);
+
+        using IMqttClient publisher = await ConnectClientAsync(broker.Port, "it-bulk-pub");
+        byte[] payload = new byte[32_768];
+
+        for (int i = 0; i < messageCount; i++)
+        {
+            var msg = new MqttApplicationMessageBuilder()
+                .WithTopic("bulk/stream")
+                .WithPayload(payload)
+                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce)
+                .Build();
+            await publisher.PublishAsync(msg).WaitAsync(TimeSpan.FromSeconds(5));
+
+            if ((i + 1) % 20 == 0)
+            {
+                await Task.Delay(5);
+            }
+        }
+
+        await allHealthyReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        healthyReceived.Should().Be(messageCount);
+
+        // Drain the slow socket after verification so broker teardown completes cleanly (blocked teardown is tested separately).
+        using var drainCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        Task drainTask = Task.Run(async () =>
+        {
+            byte[] drainBuffer = new byte[65_536];
+            try
+            {
+                while (await slowStream.ReadAsync(drainBuffer, drainCts.Token) > 0) { }
+            }
+            catch
+            {
+            }
+        });
+
+        await publisher.DisconnectAsync();
+        await healthySub.DisconnectAsync();
+        await drainTask;
+    }
+
+    [Fact]
+    public async Task StopAsync_WithBlockedSlowSubscriber_CompletesWithoutThrowing()
+    {
+        var options = new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0
+        };
+        await using var broker = new NottMQBroker(options);
+        await broker.StartAsync();
+
+        // Non-reading subscriber whose outbound PipeWriter will still hold unflushed data on shutdown.
+        using var slowTcp = new TcpClient { ReceiveBufferSize = 4096 };
+        await slowTcp.ConnectAsync("127.0.0.1", broker.Port);
+        await using NetworkStream slowStream = slowTcp.GetStream();
+
+        await SendPacketAsync(slowStream, new ConnectPacket { ClientId = "it-blocked-stop-sub", KeepAliveSeconds = 0 });
+        await SendPacketAsync(slowStream, new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("stop/blocked"), MqttQoS.AtMostOnce)]
+        });
+
+        DateTime subDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (broker.TopicTrie.SubscriptionCount < 1 && DateTime.UtcNow < subDeadline)
+        {
+            await Task.Delay(10);
+        }
+
+        using IMqttClient publisher = await ConnectClientAsync(broker.Port, "it-blocked-stop-pub");
+        byte[] payload = new byte[60_000];
+        for (int i = 0; i < 60; i++)
+        {
+            var msg = new MqttApplicationMessageBuilder()
+                .WithTopic("stop/blocked")
+                .WithPayload(payload)
+                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce)
+                .Build();
+            await publisher.PublishAsync(msg).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Func<Task> stopAct = async () => await broker.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await stopAct.Should().NotThrowAsync();
+    }
+
+    private static async Task SendPacketAsync(NetworkStream stream, MqttPacket packet)
+    {
+        var writer = new ArrayBufferWriter<byte>();
+        MqttEncoder.Encode(packet, writer);
+        await stream.WriteAsync(writer.WrittenMemory);
+        await stream.FlushAsync();
     }
 }

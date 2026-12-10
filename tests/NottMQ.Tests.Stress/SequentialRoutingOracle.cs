@@ -1,4 +1,5 @@
 using NottMQ.Core.Routing;
+using NottMQ.Core.Sessions;
 using NottMQ.Protocol.Primitives;
 
 namespace NottMQ.Tests.Stress;
@@ -23,9 +24,9 @@ public sealed class SequentialRoutingOracle
         }
     }
 
-    public bool TrySubscribe(string clientId, string topicFilter, MqttQoS qos)
+    public bool TrySubscribe(SessionId sessionId, string topicFilter, MqttQoS qos)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId.ClientId);
 
         if (!TopicValidator.IsValidTopicFilter(topicFilter))
         {
@@ -37,7 +38,7 @@ public sealed class SequentialRoutingOracle
             for (int i = 0; i < _subscriptions.Count; i++)
             {
                 SubscriptionEntry entry = _subscriptions[i];
-                if (string.Equals(entry.ClientId, clientId, StringComparison.Ordinal) &&
+                if (entry.SessionId == sessionId &&
                     string.Equals(entry.TopicFilter, topicFilter, StringComparison.Ordinal))
                 {
                     _subscriptions[i] = entry with { QoS = qos };
@@ -45,14 +46,14 @@ public sealed class SequentialRoutingOracle
                 }
             }
 
-            _subscriptions.Add(new SubscriptionEntry(clientId, topicFilter, qos));
+            _subscriptions.Add(new SubscriptionEntry(sessionId, topicFilter, qos));
             return true;
         }
     }
 
-    public bool Unsubscribe(string clientId, string topicFilter)
+    public bool Unsubscribe(SessionId sessionId, string topicFilter)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId.ClientId);
 
         if (!TopicValidator.IsValidTopicFilter(topicFilter))
         {
@@ -64,7 +65,7 @@ public sealed class SequentialRoutingOracle
             for (int i = 0; i < _subscriptions.Count; i++)
             {
                 SubscriptionEntry entry = _subscriptions[i];
-                if (string.Equals(entry.ClientId, clientId, StringComparison.Ordinal) &&
+                if (entry.SessionId == sessionId &&
                     string.Equals(entry.TopicFilter, topicFilter, StringComparison.Ordinal))
                 {
                     _subscriptions.RemoveAt(i);
@@ -76,14 +77,13 @@ public sealed class SequentialRoutingOracle
         }
     }
 
-    public int UnsubscribeAll(string clientId)
+    public int UnsubscribeAll(SessionId sessionId)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId.ClientId);
 
         lock (_gate)
         {
-            return _subscriptions.RemoveAll(e =>
-                string.Equals(e.ClientId, clientId, StringComparison.Ordinal));
+            return _subscriptions.RemoveAll(e => e.SessionId == sessionId);
         }
     }
 
@@ -96,7 +96,7 @@ public sealed class SequentialRoutingOracle
             return Array.Empty<TopicMatch>();
         }
 
-        var matched = new Dictionary<string, MqttQoS>(StringComparer.Ordinal);
+        var matched = new Dictionary<SessionId, MqttQoS>();
 
         lock (_gate)
         {
@@ -107,9 +107,9 @@ public sealed class SequentialRoutingOracle
                     continue;
                 }
 
-                if (!matched.TryGetValue(entry.ClientId, out MqttQoS existing) || entry.QoS > existing)
+                if (!matched.TryGetValue(entry.SessionId, out MqttQoS existing) || entry.QoS > existing)
                 {
-                    matched[entry.ClientId] = entry.QoS;
+                    matched[entry.SessionId] = entry.QoS;
                 }
             }
         }
@@ -156,5 +156,5 @@ public sealed class SequentialRoutingOracle
         return filterLevels.Length == topicLevels.Length;
     }
 
-    private readonly record struct SubscriptionEntry(string ClientId, string TopicFilter, MqttQoS QoS);
+    private readonly record struct SubscriptionEntry(SessionId SessionId, string TopicFilter, MqttQoS QoS);
 }
