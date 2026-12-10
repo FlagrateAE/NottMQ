@@ -9,5 +9,5 @@ public sealed record PubAckPacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.PubAck;
 
-    public PacketId PacketId { get; init; }
+    public required PacketId PacketId { get; init; }
 }

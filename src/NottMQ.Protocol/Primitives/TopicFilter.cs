@@ -22,7 +22,7 @@ public sealed class TopicFilter : IEquatable<TopicFilter>
 
     public static bool TryCreate(string? value, [NotNullWhen(true)] out TopicFilter? topicFilter)
     {
-        if (string.IsNullOrEmpty(value) || value.Contains('\0'))
+        if (string.IsNullOrEmpty(value) || !TopicName.IsValidMqttTopicString(value))
         {
             topicFilter = null;
             return false; // [MQTT-4.7.3-1], [MQTT-4.7.3-2]

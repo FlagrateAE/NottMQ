@@ -42,6 +42,33 @@ public class ConnectionFuzzTests
     }
 
     [Fact]
+    public async Task ShortHttpGetPayload_ClosesClientSocketImmediatelyWithoutTimeout()
+    {
+        await using var broker = new NottMQBroker(new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0,
+            ConnectTimeout = TimeSpan.FromSeconds(30)
+        });
+        await broker.StartAsync();
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, broker.Port);
+        await using NetworkStream stream = client.GetStream();
+
+        byte[] shortHttpPayload = "GET / HTTP/1.1\r\n\r\n"u8.ToArray();
+        await stream.WriteAsync(shortHttpPayload);
+        await stream.FlushAsync();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        byte[] buffer = new byte[64];
+        int read = await stream.ReadAsync(buffer, cts.Token);
+
+        read.Should().Be(0);
+        await AssertBrokerHealthyViaPingAsync(broker.Port);
+    }
+
+    [Fact]
     public async Task RandomBytesPayload_ClosesClientSocket()
     {
         await using var broker = new NottMQBroker(new BrokerOptions

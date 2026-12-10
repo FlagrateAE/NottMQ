@@ -71,6 +71,8 @@ public static class MqttDecoder
                 $"Packet total length {totalLength} bytes exceeds maximum allowed {maxPacketSize.Value} bytes.");
         }
 
+        ValidateFixedHeaderFlags(packetType, flags);
+
         if (buffer.Length < totalLength)
         {
             return false;
@@ -81,8 +83,6 @@ public static class MqttDecoder
         SequencePosition packetEnd = buffer.GetPosition(totalLength);
         consumed = packetEnd;
         examined = packetEnd;
-
-        ValidateFixedHeaderFlags(packetType, flags);
 
         var bodyReader = new SequenceReader<byte>(packetBody);
         packet = DecodePacket(packetType, flags, ref bodyReader, packetBody);
@@ -379,7 +379,7 @@ public static class MqttDecoder
         {
             byte codeByte = ReadByte(ref reader, "SUBACK return code");
 
-            if (codeByte != 0x00 && codeByte != 0x01 && codeByte != 0x02 && codeByte != 0x80)
+            if (!Enum.IsDefined((SubscribeReturnCode)codeByte))
             {
                 throw new MqttProtocolException($"[MQTT-3.9.3-2] Invalid SUBACK return code: 0x{codeByte:X2}.");
             }

@@ -9,7 +9,7 @@ public sealed record UnsubscribePacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.Unsubscribe;
 
-    public PacketId PacketId { get; init; }
+    public required PacketId PacketId { get; init; }
     public IReadOnlyList<TopicFilter> Topics { get; init; } = Array.Empty<TopicFilter>();
 
     public bool Equals(UnsubscribePacket? other)

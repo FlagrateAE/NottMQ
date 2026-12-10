@@ -9,7 +9,7 @@ public sealed record SubscribePacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.Subscribe;
 
-    public PacketId PacketId { get; init; }
+    public required PacketId PacketId { get; init; }
     public IReadOnlyList<TopicSubscription> Subscriptions { get; init; } = Array.Empty<TopicSubscription>();
 
     public bool Equals(SubscribePacket? other)

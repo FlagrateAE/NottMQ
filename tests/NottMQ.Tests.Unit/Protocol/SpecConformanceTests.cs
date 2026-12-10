@@ -255,4 +255,96 @@ public class SpecConformanceTests
         Action writeSurrogate = () => MqttPrimitives.WriteString(writer, loneSurrogate);
         writeSurrogate.Should().Throw<MqttProtocolException>();
     }
+
+    public static TheoryData<string, MqttPacket> ZeroPacketIdPackets => new()
+    {
+        { "PUBACK", new PubAckPacket { PacketId = default } },
+        { "UNSUBACK", new UnsubAckPacket { PacketId = default } },
+        {
+            "SUBSCRIBE",
+            new SubscribePacket
+            {
+                PacketId = default,
+                Subscriptions = [new TopicSubscription(TopicFilter.Parse("a/b"), MqttQoS.AtMostOnce)]
+            }
+        },
+        {
+            "SUBACK",
+            new SubAckPacket
+            {
+                PacketId = default,
+                ReturnCodes = [SubscribeReturnCode.SuccessQoS0]
+            }
+        },
+        {
+            "UNSUBSCRIBE",
+            new UnsubscribePacket
+            {
+                PacketId = default,
+                Topics = [TopicFilter.Parse("a/b")]
+            }
+        },
+        {
+            "PUBLISH QoS 1",
+            PublishPacket.CreateQoS1(TopicName.Parse("a/b"), default)
+        }
+    };
+
+    [Theory]
+    [MemberData(nameof(ZeroPacketIdPackets))]
+    public void Encoder_PacketIdZero_ThrowsProtocolExceptionWithoutWriting(string caseName, MqttPacket packet)
+    {
+        var writer = new ArrayBufferWriter<byte>();
+
+        Action act = () => MqttEncoder.Encode(packet, writer);
+
+        act.Should().Throw<MqttProtocolException>($"case '{caseName}' has PacketId 0")
+            .WithMessage("*[MQTT-2.3.1-1]*");
+        writer.WrittenCount.Should().Be(0);
+    }
+
+    public static TheoryData<string, MqttPacket> UndefinedEnumPackets => new()
+    {
+        { "CONNACK ReturnCode 9", new ConnAckPacket { ReturnCode = (ConnectReturnCode)9 } },
+        {
+            "SUBACK ReturnCode 0x42",
+            new SubAckPacket
+            {
+                PacketId = PacketId.Parse(1),
+                ReturnCodes = [(SubscribeReturnCode)0x42]
+            }
+        },
+        {
+            "SUBSCRIBE QoS 3",
+            new SubscribePacket
+            {
+                PacketId = PacketId.Parse(1),
+                Subscriptions = [new TopicSubscription(TopicFilter.Parse("a/b"), (MqttQoS)3)]
+            }
+        }
+    };
+
+    [Theory]
+    [MemberData(nameof(UndefinedEnumPackets))]
+    public void Encoder_UndefinedEnumValue_ThrowsProtocolExceptionWithoutWriting(string caseName, MqttPacket packet)
+    {
+        var writer = new ArrayBufferWriter<byte>();
+
+        Action act = () => MqttEncoder.Encode(packet, writer);
+
+        act.Should().Throw<MqttProtocolException>($"case '{caseName}' uses an undefined enum value");
+        writer.WrittenCount.Should().Be(0);
+    }
+
+    [Fact]
+    public void Decoder_InvalidFixedHeaderFlags_ThrowsBeforeFullBodyArrives()
+    {
+        byte[] shortHttp = "GET / HTTP/1.1\r\n\r\n"u8.ToArray();
+        var sequence = new ReadOnlySequence<byte>(shortHttp);
+
+        Action act = () => MqttDecoder.TryDecode(ref sequence, out _);
+
+        act.Should().Throw<MqttProtocolException>();
+        sequence.Length.Should().Be(shortHttp.Length);
+    }
 }

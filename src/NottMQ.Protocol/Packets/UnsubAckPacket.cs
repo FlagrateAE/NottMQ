@@ -9,5 +9,5 @@ public sealed record UnsubAckPacket : MqttPacket
 {
     public override PacketType PacketType => PacketType.UnsubAck;
 
-    public PacketId PacketId { get; init; }
+    public required PacketId PacketId { get; init; }
 }
