@@ -919,6 +919,69 @@ public class MqttConnectionHandlerTests
     }
 
     [Fact]
+    public async Task HandlePacket_Publish_WhenOneSubscriberSendThrows_StillDeliversToOtherSubscribers()
+    {
+        var failingConn = new FakeClientConnection { ThrowOnPublish = true };
+        var healthyConn = new FakeClientConnection();
+        var pubConn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var failingHandler = new MqttConnectionHandler(failingConn, sessions, trie);
+        await failingHandler.HandlePacketAsync(new ConnectPacket { ClientId = "a-failing" });
+        await failingHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("alerts/test"), MqttQoS.AtMostOnce)]
+        });
+
+        var healthyHandler = new MqttConnectionHandler(healthyConn, sessions, trie);
+        await healthyHandler.HandlePacketAsync(new ConnectPacket { ClientId = "z-healthy" });
+        await healthyHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(2),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("alerts/test"), MqttQoS.AtMostOnce)]
+        });
+
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "publisher" });
+
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS0(TopicName.Parse("alerts/test"), new byte[] { 1, 2, 3 }));
+
+        healthyConn.SentPackets.OfType<PublishPacket>().Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task HandlePacket_Publish_DoesNotForwardPublisherCancellationTokenToSubscribers()
+    {
+        var subConn = new FakeClientConnection();
+        var pubConn = new FakeClientConnection();
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var subHandler = new MqttConnectionHandler(subConn, sessions, trie);
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "sub-1" });
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("alerts/ct"), MqttQoS.AtMostOnce)]
+        });
+
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub-1" });
+
+        using var pubCts = new CancellationTokenSource();
+        pubCts.Cancel();
+
+        await pubHandler.HandlePacketAsync(
+            PublishPacket.CreateQoS0(TopicName.Parse("alerts/ct"), new byte[] { 1 }),
+            pubCts.Token);
+
+        subConn.LastSendCancellationToken.CanBeCanceled.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task HandlePacket_UnsubscribeMultipleFilters_RemovesAll()
     {
         var conn = new FakeClientConnection();

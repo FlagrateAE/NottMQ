@@ -10,8 +10,9 @@ public interface IClientConnection : IAsyncDisposable
     string ConnectionId { get; }
 
     /// <summary>
-    /// Serializes and sends a control packet to the client.
-    /// Safe to call from any thread; calls after <see cref="CloseAsync"/> are silently discarded.
+    /// Enqueues a control packet for asynchronous serialization and transmission to the client.
+    /// Safe to call from any thread; calls after <see cref="CloseAsync"/> are silently discarded,
+    /// and QoS 0 PUBLISH packets may be dropped when the outbound queue is full.
     /// </summary>
     ValueTask SendAsync(MqttPacket packet, CancellationToken cancellationToken = default);
 

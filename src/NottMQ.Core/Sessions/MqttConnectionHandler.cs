@@ -246,18 +246,25 @@ public sealed class MqttConnectionHandler
                     continue;
                 }
 
-                // Effective QoS is the minimum of the incoming PUBLISH QoS and the subscriber's granted QoS.
-                var effectiveQoS = (MqttQoS)Math.Min((byte)publish.QualityOfService, (byte)match.GrantedQoS);
-                if (effectiveQoS == MqttQoS.AtLeastOnce)
+                try
                 {
-                    PublishPacket qos1Outbound = targetSession.TrackQoS1Publish(publish.Topic, publish.Payload);
-                    await targetSession.Connection.SendAsync(qos1Outbound, cancellationToken).ConfigureAwait(false);
+                    // Effective QoS is the minimum of the incoming PUBLISH QoS and the subscriber's granted QoS.
+                    var effectiveQoS = (MqttQoS)Math.Min((byte)publish.QualityOfService, (byte)match.GrantedQoS);
+                    if (effectiveQoS == MqttQoS.AtLeastOnce)
+                    {
+                        PublishPacket qos1Outbound = targetSession.TrackQoS1Publish(publish.Topic, publish.Payload);
+                        await targetSession.Connection.SendAsync(qos1Outbound, CancellationToken.None).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        // [MQTT-3.3.1-9] Retained messages are not stored; forwarded PUBLISH has RETAIN = 0.
+                        qos0Outbound ??= PublishPacket.CreateQoS0(publish.Topic, publish.Payload, retain: false);
+                        await targetSession.Connection.SendAsync(qos0Outbound, CancellationToken.None).ConfigureAwait(false);
+                    }
                 }
-                else
+                catch (Exception)
                 {
-                    // [MQTT-3.3.1-9] Retained messages are not stored; forwarded PUBLISH has RETAIN = 0.
-                    qos0Outbound ??= PublishPacket.CreateQoS0(publish.Topic, publish.Payload, retain: false);
-                    await targetSession.Connection.SendAsync(qos0Outbound, cancellationToken).ConfigureAwait(false);
+                    // Isolate per-subscriber delivery failures so remaining subscribers and the publisher continue.
                 }
             }
         }
