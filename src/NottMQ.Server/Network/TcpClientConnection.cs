@@ -35,6 +35,8 @@ public sealed class TcpClientConnection : IClientConnection
     private long _queuedOutboundBytes;
     private int _closed;
 
+    internal static bool EnableCloseInvariantChecks { get; set; }
+
     public TcpClientConnection(
         TcpClient tcpClient,
         SessionManager sessionManager,
@@ -114,7 +116,7 @@ public sealed class TcpClientConnection : IClientConnection
                         }
                     }
 
-                    if (Volatile.Read(ref _closed) == 1)
+                    if (_handler.IsClosed || Volatile.Read(ref _closed) == 1)
                     {
                         examined = consumed;
                         break;
@@ -123,7 +125,7 @@ public sealed class TcpClientConnection : IClientConnection
 
                 _pipeReader.AdvanceTo(consumed, examined);
 
-                if (result.IsCompleted || Volatile.Read(ref _closed) == 1)
+                if (result.IsCompleted || _handler.IsClosed || Volatile.Read(ref _closed) == 1)
                 {
                     break;
                 }
@@ -131,7 +133,7 @@ public sealed class TcpClientConnection : IClientConnection
         }
         catch (MqttProtocolException)
         {
-            await CloseAsync("Protocol error", CancellationToken.None).ConfigureAwait(false);
+            await _handler.CloseAsync("Protocol error", CancellationToken.None).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -151,7 +153,7 @@ public sealed class TcpClientConnection : IClientConnection
         }
         finally
         {
-            await CloseAsync("Connection terminated", CancellationToken.None).ConfigureAwait(false);
+            await _handler.CloseAsync("Connection terminated", CancellationToken.None).ConfigureAwait(false);
 
             await connectTimeoutCts.CancelAsync().ConfigureAwait(false);
             if (connectTimeoutTask is not null)
@@ -224,6 +226,14 @@ public sealed class TcpClientConnection : IClientConnection
 
     public async ValueTask CloseAsync(string reason, CancellationToken cancellationToken = default)
     {
+        if (EnableCloseInvariantChecks &&
+            !_handler.IsClosed &&
+            !string.Equals(reason, "Disposed", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"TcpClientConnection.CloseAsync('{reason}') called before MqttConnectionHandler was closed.");
+        }
+
         if (Interlocked.Exchange(ref _closed, 1) == 1)
         {
             return;
@@ -311,7 +321,7 @@ public sealed class TcpClientConnection : IClientConnection
         }
         catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or OperationCanceledException)
         {
-            await CloseAsync("Write failed", CancellationToken.None).ConfigureAwait(false);
+            await _handler.CloseAsync("Write failed", CancellationToken.None).ConfigureAwait(false);
         }
     }
 
@@ -325,7 +335,7 @@ public sealed class TcpClientConnection : IClientConnection
 
             if (_handler.Session is null)
             {
-                await CloseAsync("Connect timeout", CancellationToken.None).ConfigureAwait(false);
+                await _handler.CloseAsync("Connect timeout", CancellationToken.None).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -342,7 +352,7 @@ public sealed class TcpClientConnection : IClientConnection
             {
                 if (session.HasKeepAliveExpired(DateTime.UtcNow, _options.KeepAliveMultiplier))
                 {
-                    await CloseAsync("KeepAlive timeout", CancellationToken.None).ConfigureAwait(false);
+                    await _handler.CloseAsync("KeepAlive timeout", CancellationToken.None).ConfigureAwait(false);
                     break;
                 }
             }

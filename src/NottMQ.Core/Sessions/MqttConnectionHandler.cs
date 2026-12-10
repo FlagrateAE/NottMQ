@@ -20,7 +20,7 @@ public sealed class MqttConnectionHandler
     private readonly IClientConnection _connection;
     private readonly SessionManager _sessionManager;
     private readonly TopicTrie _topicTrie;
-    private ConnectionState _state = ConnectionState.AwaitingConnect;
+    private int _state = (int)ConnectionState.AwaitingConnect;
 
     public MqttConnectionHandler(
         IClientConnection connection,
@@ -36,12 +36,19 @@ public sealed class MqttConnectionHandler
     }
 
     public ClientSession? Session { get; private set; }
+    public bool IsClosed => Volatile.Read(ref _state) == (int)ConnectionState.Closed;
+
+    public ValueTask CloseAsync(string reason, CancellationToken cancellationToken = default)
+    {
+        Volatile.Write(ref _state, (int)ConnectionState.Closed);
+        return _connection.CloseAsync(reason, cancellationToken);
+    }
 
     public async ValueTask HandlePacketAsync(MqttPacket packet, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(packet);
 
-        switch (_state)
+        switch ((ConnectionState)Volatile.Read(ref _state))
         {
             case ConnectionState.AwaitingConnect:
                 await HandleConnectHandshakeAsync(packet, cancellationToken).ConfigureAwait(false);
@@ -60,8 +67,7 @@ public sealed class MqttConnectionHandler
         {
             case ConnectPacket:
                 // [MQTT-3.1.0-2] A Client can only send the CONNECT Packet once over a Network Connection.
-                _state = ConnectionState.Closed;
-                await _connection.CloseAsync("Duplicate CONNECT packet", cancellationToken).ConfigureAwait(false);
+                await CloseAsync("Duplicate CONNECT packet", cancellationToken).ConfigureAwait(false);
                 break;
 
             case PingReqPacket:
@@ -72,8 +78,7 @@ public sealed class MqttConnectionHandler
             case DisconnectPacket:
                 // [MQTT-3.14.4-1]
                 Session.MarkCleanDisconnect();
-                _state = ConnectionState.Closed;
-                await _connection.CloseAsync("Client disconnected", cancellationToken).ConfigureAwait(false);
+                await CloseAsync("Client disconnected", cancellationToken).ConfigureAwait(false);
                 break;
 
             case SubscribePacket subscribe:
@@ -94,8 +99,7 @@ public sealed class MqttConnectionHandler
 
             default:
                 // [MQTT-4.8.0-1] Server-only or unexpected packet types are a protocol violation.
-                _state = ConnectionState.Closed;
-                await _connection.CloseAsync($"Invalid packet type for client: {packet.PacketType}", cancellationToken)
+                await CloseAsync($"Invalid packet type for client: {packet.PacketType}", cancellationToken)
                     .ConfigureAwait(false);
                 break;
         }
@@ -103,7 +107,7 @@ public sealed class MqttConnectionHandler
 
     public ValueTask OnDisconnectedAsync()
     {
-        _state = ConnectionState.Closed;
+        Volatile.Write(ref _state, (int)ConnectionState.Closed);
         ClientSession? session = Session;
         if (session is not null)
         {
@@ -120,8 +124,7 @@ public sealed class MqttConnectionHandler
         if (packet is not ConnectPacket connect)
         {
             // [MQTT-3.1.0-1] First packet MUST be CONNECT; close without CONNACK.
-            _state = ConnectionState.Closed;
-            await _connection.CloseAsync("First packet must be CONNECT", cancellationToken).ConfigureAwait(false);
+            await CloseAsync("First packet must be CONNECT", cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -129,7 +132,7 @@ public sealed class MqttConnectionHandler
             connect.ProtocolLevel != MqttProtocolConstants.ProtocolLevel)
         {
             // [MQTT-3.1.2-2]
-            _state = ConnectionState.Closed;
+            Volatile.Write(ref _state, (int)ConnectionState.Closed);
             await _connection.SendAsync(
                 new ConnAckPacket
                 {
@@ -138,18 +141,18 @@ public sealed class MqttConnectionHandler
                 },
                 cancellationToken).ConfigureAwait(false);
 
-            await _connection.CloseAsync("Unacceptable protocol version", cancellationToken).ConfigureAwait(false);
+            await CloseAsync("Unacceptable protocol version", cancellationToken).ConfigureAwait(false);
             return;
         }
 
         SessionRegistrationResult registration = await _sessionManager
-            .TryRegisterSessionAsync(connect, _connection, cancellationToken)
+            .TryRegisterSessionAsync(connect, _connection, cancellationToken, CloseAsync)
             .ConfigureAwait(false);
 
         switch (registration)
         {
             case SessionRegistrationResult.Rejected rejected:
-                _state = ConnectionState.Closed;
+                Volatile.Write(ref _state, (int)ConnectionState.Closed);
                 await _connection.SendAsync(
                     new ConnAckPacket
                     {
@@ -158,13 +161,21 @@ public sealed class MqttConnectionHandler
                     },
                     cancellationToken).ConfigureAwait(false);
 
-                await _connection.CloseAsync($"Connection rejected: {rejected.ReturnCode}", cancellationToken)
+                await CloseAsync($"Connection rejected: {rejected.ReturnCode}", cancellationToken)
                     .ConfigureAwait(false);
                 return;
 
             case SessionRegistrationResult.Accepted accepted:
+                if (Interlocked.CompareExchange(
+                        ref _state,
+                        (int)ConnectionState.Connected,
+                        (int)ConnectionState.AwaitingConnect) != (int)ConnectionState.AwaitingConnect)
+                {
+                    _sessionManager.RemoveSession(accepted.Session.ClientId, accepted.Session);
+                    return;
+                }
+
                 Session = accepted.Session;
-                _state = ConnectionState.Connected;
 
                 await _connection.SendAsync(
                     new ConnAckPacket
@@ -227,8 +238,7 @@ public sealed class MqttConnectionHandler
     {
         if (publish.QualityOfService == MqttQoS.ExactlyOnce)
         {
-            _state = ConnectionState.Closed;
-            await _connection.CloseAsync("QoS 2 PUBLISH is not supported", cancellationToken)
+            await CloseAsync("QoS 2 PUBLISH is not supported", cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -285,7 +295,7 @@ public sealed class MqttConnectionHandler
         CancellationToken cancellationToken = default)
     {
         ClientSession? session = Session;
-        if (_state != ConnectionState.Connected || session is null)
+        if (Volatile.Read(ref _state) != (int)ConnectionState.Connected || session is null)
         {
             return;
         }

@@ -16,6 +16,7 @@ public sealed class ClientSession
         int RetryCount);
 
     private readonly TimeProvider _timeProvider;
+    private readonly Func<string, CancellationToken, ValueTask>? _closeHandler;
     private readonly ConcurrentDictionary<ushort, InflightQoS1Message> _inflightQoS1 = new();
     private long _lastActivityTicks;
     private int _isCleanDisconnect;
@@ -27,12 +28,14 @@ public sealed class ClientSession
         ushort keepAliveSeconds,
         IClientConnection connection,
         DateTime? connectedAtUtc = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Func<string, CancellationToken, ValueTask>? closeHandler = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentNullException.ThrowIfNull(connection);
 
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _closeHandler = closeHandler;
         Id = SessionId.New(clientId);
         ClientId = clientId;
         CleanSession = cleanSession;
@@ -63,6 +66,11 @@ public sealed class ClientSession
     {
         Volatile.Write(ref _isCleanDisconnect, 1);
     }
+
+    public ValueTask CloseAsync(string reason, CancellationToken cancellationToken = default) =>
+        _closeHandler is not null
+            ? _closeHandler(reason, cancellationToken)
+            : Connection.CloseAsync(reason, cancellationToken);
 
     public bool HasKeepAliveExpired(DateTime utcNow, double multiplier)
     {

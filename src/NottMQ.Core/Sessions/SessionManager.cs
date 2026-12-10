@@ -38,7 +38,8 @@ public sealed class SessionManager
     public async ValueTask<SessionRegistrationResult> TryRegisterSessionAsync(
         ConnectPacket connect,
         IClientConnection connection,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<string, CancellationToken, ValueTask>? closeHandler = null)
     {
         ArgumentNullException.ThrowIfNull(connect);
         ArgumentNullException.ThrowIfNull(connection);
@@ -62,7 +63,8 @@ public sealed class SessionManager
             connect.CleanSession,
             connect.KeepAliveSeconds,
             connection,
-            timeProvider: _timeProvider);
+            timeProvider: _timeProvider,
+            closeHandler: closeHandler);
 
         while (true)
         {
@@ -71,7 +73,7 @@ public sealed class SessionManager
                 // [MQTT-3.1.4-2] Disconnect existing client before registering the new session.
                 if (_sessions.TryRemove(new KeyValuePair<string, ClientSession>(clientId, existingSession)))
                 {
-                    await existingSession.Connection.CloseAsync("Session takeover", cancellationToken)
+                    await existingSession.CloseAsync("Session takeover", cancellationToken)
                         .ConfigureAwait(false);
                 }
 
