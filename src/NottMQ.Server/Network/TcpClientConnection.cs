@@ -186,7 +186,15 @@ public sealed class TcpClientConnection : IClientConnection
             await _writeLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             try
             {
-                await _pipeWriter.CompleteAsync().ConfigureAwait(false);
+                try
+                {
+                    await _pipeWriter.CompleteAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+                {
+                    // Underlying stream may already be closed or disposed when buffered data remains.
+                }
+
                 _tcpClient.Dispose();
                 _connectionCts.Dispose();
             }

@@ -359,6 +359,51 @@ public class PubSubRoutingTests
         await drainTask;
     }
 
+    [Fact]
+    public async Task StopAsync_WithBlockedSlowSubscriber_CompletesWithoutThrowing()
+    {
+        var options = new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0
+        };
+        await using var broker = new NottMQBroker(options);
+        await broker.StartAsync();
+
+        // Non-reading subscriber whose outbound PipeWriter will still hold unflushed data on shutdown.
+        using var slowTcp = new TcpClient { ReceiveBufferSize = 4096 };
+        await slowTcp.ConnectAsync("127.0.0.1", broker.Port);
+        await using NetworkStream slowStream = slowTcp.GetStream();
+
+        await SendPacketAsync(slowStream, new ConnectPacket { ClientId = "it-blocked-stop-sub", KeepAliveSeconds = 0 });
+        await SendPacketAsync(slowStream, new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("stop/blocked"), MqttQoS.AtMostOnce)]
+        });
+
+        DateTime subDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (broker.TopicTrie.SubscriptionCount < 1 && DateTime.UtcNow < subDeadline)
+        {
+            await Task.Delay(10);
+        }
+
+        using IMqttClient publisher = await ConnectClientAsync(broker.Port, "it-blocked-stop-pub");
+        byte[] payload = new byte[60_000];
+        for (int i = 0; i < 60; i++)
+        {
+            var msg = new MqttApplicationMessageBuilder()
+                .WithTopic("stop/blocked")
+                .WithPayload(payload)
+                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce)
+                .Build();
+            await publisher.PublishAsync(msg).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Func<Task> stopAct = async () => await broker.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await stopAct.Should().NotThrowAsync();
+    }
+
     private static async Task SendPacketAsync(NetworkStream stream, MqttPacket packet)
     {
         var writer = new ArrayBufferWriter<byte>();
