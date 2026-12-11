@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using NottMQ.Core.Abstractions;
 using NottMQ.Protocol.Packets;
@@ -12,28 +11,98 @@ public abstract record SessionRegistrationResult
     {
     }
 
-    public sealed record Accepted(ClientSession Session) : SessionRegistrationResult;
+    public sealed record Accepted(
+        ClientSession Session,
+        bool SessionPresent = false,
+        SessionId? EvictedSessionId = null) : SessionRegistrationResult;
 
     public sealed record Rejected(ConnectReturnCode ReturnCode) : SessionRegistrationResult;
 }
 
 /// <summary>
-/// Thread-safe registry of active MQTT client sessions, handling ClientId validation and session takeover.
+/// Thread-safe registry of active and offline persistent MQTT client sessions,
+/// handling ClientId validation, session resumption (<c>CleanSession = 0</c>), and session takeover.
 /// </summary>
 public sealed class SessionManager
 {
-    private readonly ConcurrentDictionary<string, ClientSession> _sessions = new(StringComparer.Ordinal);
+    private readonly Lock _stateLock = new();
+    private readonly Dictionary<string, ClientSession> _onlineSessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PersistentSessionState> _offlineSessions = new(StringComparer.Ordinal);
     private readonly TimeProvider _timeProvider;
+    private readonly TimeSpan _offlineSessionExpiry;
 
-    public SessionManager(TimeProvider? timeProvider = null)
+    public SessionManager(TimeProvider? timeProvider = null, TimeSpan? offlineSessionExpiry = null)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _offlineSessionExpiry = offlineSessionExpiry ?? TimeSpan.Zero;
     }
 
-    public int ActiveSessionCount => _sessions.Count;
+    public int ActiveSessionCount
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _onlineSessions.Count;
+            }
+        }
+    }
 
-    public bool TryGetSession(string clientId, [NotNullWhen(true)] out ClientSession? session) =>
-        _sessions.TryGetValue(clientId, out session);
+    public int StoredSessionCount
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _offlineSessions.Count;
+            }
+        }
+    }
+
+    public bool TryGetSession(string clientId, [NotNullWhen(true)] out ClientSession? session)
+    {
+        lock (_stateLock)
+        {
+            return _onlineSessions.TryGetValue(clientId, out session);
+        }
+    }
+
+    public bool TryGetOfflineState(string clientId, [NotNullWhen(true)] out PersistentSessionState? state)
+    {
+        lock (_stateLock)
+        {
+            return _offlineSessions.TryGetValue(clientId, out state);
+        }
+    }
+
+    public bool TryGetSessionOrOfflineState(
+        SessionId sessionId,
+        out ClientSession? onlineSession,
+        out PersistentSessionState? offlineState)
+    {
+        lock (_stateLock)
+        {
+            if (_onlineSessions.TryGetValue(sessionId.ClientId, out ClientSession? online) &&
+                online.Id == sessionId)
+            {
+                onlineSession = online;
+                offlineState = null;
+                return true;
+            }
+
+            if (_offlineSessions.TryGetValue(sessionId.ClientId, out PersistentSessionState? offline) &&
+                offline.Id == sessionId)
+            {
+                onlineSession = null;
+                offlineState = offline;
+                return true;
+            }
+
+            onlineSession = null;
+            offlineState = null;
+            return false;
+        }
+    }
 
     public async ValueTask<SessionRegistrationResult> TryRegisterSessionAsync(
         ConnectPacket connect,
@@ -58,32 +127,72 @@ public sealed class SessionManager
             clientId = $"nottmq-{Guid.NewGuid():N}";
         }
 
-        var newSession = new ClientSession(
-            clientId,
-            connect.CleanSession,
-            connect.KeepAliveSeconds,
-            connection,
-            timeProvider: _timeProvider,
-            closeHandler: closeHandler);
-
         while (true)
         {
-            if (_sessions.TryGetValue(clientId, out ClientSession? existingSession))
+            ClientSession? sessionToClose;
+            lock (_stateLock)
             {
-                // [MQTT-3.1.4-2] Disconnect existing client before registering the new session.
-                if (_sessions.TryRemove(new KeyValuePair<string, ClientSession>(clientId, existingSession)))
+                if (_onlineSessions.TryGetValue(clientId, out ClientSession? existingOnline))
                 {
-                    await existingSession.CloseAsync("Session takeover", cancellationToken)
-                        .ConfigureAwait(false);
+                    // [MQTT-3.1.4-2] Disconnect existing client before registering the new session.
+                    _onlineSessions.Remove(clientId);
+                    if (!existingOnline.CleanSession)
+                    {
+                        existingOnline.State.MarkDisconnected();
+                        _offlineSessions[clientId] = existingOnline.State;
+                    }
+
+                    sessionToClose = existingOnline;
                 }
+                else
+                {
+                    _offlineSessions.Remove(clientId, out PersistentSessionState? stored);
 
-                continue;
+                    SessionId? evictedSessionId = null;
+                    PersistentSessionState state;
+                    bool sessionPresent;
+
+                    if (connect.CleanSession)
+                    {
+                        if (stored is not null)
+                        {
+                            evictedSessionId = stored.Id;
+                        }
+
+                        state = new PersistentSessionState(clientId, cleanSession: true, _timeProvider);
+                        sessionPresent = false;
+                    }
+                    else if (stored is not null && !IsExpired(stored))
+                    {
+                        state = stored;
+                        sessionPresent = true;
+                    }
+                    else
+                    {
+                        if (stored is not null)
+                        {
+                            evictedSessionId = stored.Id;
+                        }
+
+                        state = new PersistentSessionState(clientId, cleanSession: false, _timeProvider);
+                        sessionPresent = false;
+                    }
+
+                    var newSession = new ClientSession(
+                        clientId,
+                        connect.CleanSession,
+                        connect.KeepAliveSeconds,
+                        connection,
+                        timeProvider: _timeProvider,
+                        closeHandler: closeHandler,
+                        state: state);
+
+                    _onlineSessions[clientId] = newSession;
+                    return new SessionRegistrationResult.Accepted(newSession, sessionPresent, evictedSessionId);
+                }
             }
 
-            if (_sessions.TryAdd(clientId, newSession))
-            {
-                return new SessionRegistrationResult.Accepted(newSession);
-            }
+            await sessionToClose.CloseAsync("Session takeover", cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -92,6 +201,54 @@ public sealed class SessionManager
         ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentNullException.ThrowIfNull(expectedSession);
 
-        return _sessions.TryRemove(new KeyValuePair<string, ClientSession>(clientId, expectedSession));
+        lock (_stateLock)
+        {
+            if (_onlineSessions.TryGetValue(clientId, out ClientSession? current) &&
+                ReferenceEquals(current, expectedSession))
+            {
+                _onlineSessions.Remove(clientId);
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Detaches an active session if it is still the current connection for its <c>ClientId</c>.
+    /// For <c>CleanSession = 0</c>, moves its <see cref="PersistentSessionState"/> to offline storage;
+    /// for <c>CleanSession = 1</c>, discards it completely.
+    /// </summary>
+    public bool DetachOrRemoveSession(ClientSession expectedSession)
+    {
+        ArgumentNullException.ThrowIfNull(expectedSession);
+
+        lock (_stateLock)
+        {
+            if (!_onlineSessions.TryGetValue(expectedSession.ClientId, out ClientSession? current) ||
+                !ReferenceEquals(current, expectedSession))
+            {
+                return false;
+            }
+
+            _onlineSessions.Remove(expectedSession.ClientId);
+            if (!expectedSession.CleanSession)
+            {
+                expectedSession.State.MarkDisconnected();
+                _offlineSessions[expectedSession.ClientId] = expectedSession.State;
+            }
+
+            return true;
+        }
+    }
+
+    private bool IsExpired(PersistentSessionState state)
+    {
+        if (_offlineSessionExpiry <= TimeSpan.Zero || state.DisconnectedAtUtc is not { } disconnectedAt)
+        {
+            return false;
+        }
+
+        return _timeProvider.GetUtcNow().UtcDateTime - disconnectedAt > _offlineSessionExpiry;
     }
 }
