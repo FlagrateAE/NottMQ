@@ -1268,4 +1268,55 @@ public class MqttConnectionHandlerTests
         });
         trie.SubscriptionCount.Should().Be(0);
     }
+
+    [Fact]
+    public async Task CleanSessionFalse_ConcurrentDisconnectReconnectAndPublish_PreservesSubscriptionAndDelivers()
+    {
+        const int iterations = 200;
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        for (int i = 0; i < iterations; i++)
+        {
+            string clientId = $"cs-race-{i}";
+            string topic = $"cs/race/{i}";
+
+            var oldConn = new FakeClientConnection();
+            var oldHandler = new MqttConnectionHandler(oldConn, sessions, trie);
+            await oldHandler.HandlePacketAsync(new ConnectPacket { ClientId = clientId, CleanSession = false });
+            await oldHandler.HandlePacketAsync(new SubscribePacket
+            {
+                PacketId = PacketId.Parse(1),
+                Subscriptions = [new TopicSubscription(TopicFilter.Parse(topic), MqttQoS.AtLeastOnce)]
+            });
+
+            var newConn = new FakeClientConnection();
+            var newHandler = new MqttConnectionHandler(newConn, sessions, trie);
+
+            bool go = false;
+            var tDisconnect = Task.Run(async () =>
+            {
+                SpinWait.SpinUntil(() => Volatile.Read(ref go));
+                await oldHandler.OnDisconnectedAsync();
+            });
+            var tReconnect = Task.Run(async () =>
+            {
+                SpinWait.SpinUntil(() => Volatile.Read(ref go));
+                await newHandler.HandlePacketAsync(new ConnectPacket { ClientId = clientId, CleanSession = false });
+            });
+
+            Volatile.Write(ref go, true);
+            await Task.WhenAll(tDisconnect, tReconnect);
+
+            var pub = new MqttConnectionHandler(new FakeClientConnection(), sessions, trie);
+            await pub.HandlePacketAsync(new ConnectPacket { ClientId = $"cs-pub-{i}" });
+            await pub.HandlePacketAsync(PublishPacket.CreateQoS1(TopicName.Parse(topic), PacketId.Parse(1), "ok"u8.ToArray()));
+
+            newConn.SentPackets.OfType<PublishPacket>().Should().ContainSingle();
+
+            var cleanup = new MqttConnectionHandler(new FakeClientConnection(), sessions, trie);
+            await cleanup.HandlePacketAsync(new ConnectPacket { ClientId = clientId, CleanSession = true });
+            await cleanup.OnDisconnectedAsync();
+        }
+    }
 }
