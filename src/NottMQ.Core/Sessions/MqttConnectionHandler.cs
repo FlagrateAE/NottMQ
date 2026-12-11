@@ -1,4 +1,5 @@
 using NottMQ.Core.Abstractions;
+using NottMQ.Core.Configuration;
 using NottMQ.Core.Routing;
 using NottMQ.Protocol.Packets;
 using NottMQ.Protocol.Primitives;
@@ -20,12 +21,14 @@ public sealed class MqttConnectionHandler
     private readonly IClientConnection _connection;
     private readonly SessionManager _sessionManager;
     private readonly TopicTrie _topicTrie;
+    private readonly BrokerOptions _options;
     private int _state = (int)ConnectionState.AwaitingConnect;
 
     public MqttConnectionHandler(
         IClientConnection connection,
         SessionManager sessionManager,
-        TopicTrie? topicTrie = null)
+        TopicTrie? topicTrie = null,
+        BrokerOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(sessionManager);
@@ -33,6 +36,7 @@ public sealed class MqttConnectionHandler
         _connection = connection;
         _sessionManager = sessionManager;
         _topicTrie = topicTrie ?? new TopicTrie();
+        _options = options ?? new BrokerOptions();
     }
 
     public ClientSession? Session { get; private set; }
@@ -112,8 +116,11 @@ public sealed class MqttConnectionHandler
         if (session is not null)
         {
             Session = null;
-            _sessionManager.RemoveSession(session.ClientId, session);
-            _topicTrie.UnsubscribeAll(session.Id);
+            _sessionManager.DetachOrRemoveSession(session);
+            if (session.CleanSession)
+            {
+                _topicTrie.UnsubscribeAll(session.Id);
+            }
         }
 
         return ValueTask.CompletedTask;
@@ -166,12 +173,17 @@ public sealed class MqttConnectionHandler
                 return;
 
             case SessionRegistrationResult.Accepted accepted:
+                if (accepted.EvictedSessionId.HasValue)
+                {
+                    _topicTrie.UnsubscribeAll(accepted.EvictedSessionId.Value);
+                }
+
                 if (Interlocked.CompareExchange(
                         ref _state,
                         (int)ConnectionState.Connected,
                         (int)ConnectionState.AwaitingConnect) != (int)ConnectionState.AwaitingConnect)
                 {
-                    _sessionManager.RemoveSession(accepted.Session.ClientId, accepted.Session);
+                    _sessionManager.DetachOrRemoveSession(accepted.Session);
                     return;
                 }
 
@@ -180,10 +192,23 @@ public sealed class MqttConnectionHandler
                 await _connection.SendAsync(
                     new ConnAckPacket
                     {
-                        SessionPresent = false,
+                        SessionPresent = accepted.SessionPresent,
                         ReturnCode = ConnectReturnCode.Accepted
                     },
                     cancellationToken).ConfigureAwait(false);
+
+                if (accepted.SessionPresent)
+                {
+                    foreach (PublishPacket inflight in accepted.Session.State.GetInflightPacketsForReconnect())
+                    {
+                        await _connection.SendAsync(inflight, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    foreach (PublishPacket queued in accepted.Session.State.DrainOfflineQoS1ToInflight())
+                    {
+                        await _connection.SendAsync(queued, cancellationToken).ConfigureAwait(false);
+                    }
+                }
                 return;
         }
     }
@@ -250,8 +275,10 @@ public sealed class MqttConnectionHandler
 
             foreach (TopicMatch match in matches)
             {
-                if (!_sessionManager.TryGetSession(match.SessionId.ClientId, out ClientSession? targetSession) ||
-                    targetSession.Id != match.SessionId)
+                if (!_sessionManager.TryGetSessionOrOfflineState(
+                        match.SessionId,
+                        out ClientSession? targetSession,
+                        out PersistentSessionState? offlineState))
                 {
                     continue;
                 }
@@ -260,16 +287,27 @@ public sealed class MqttConnectionHandler
                 {
                     // Effective QoS is the minimum of the incoming PUBLISH QoS and the subscriber's granted QoS.
                     var effectiveQoS = (MqttQoS)Math.Min((byte)publish.QualityOfService, (byte)match.GrantedQoS);
-                    if (effectiveQoS == MqttQoS.AtLeastOnce)
+                    if (targetSession is not null)
                     {
-                        PublishPacket qos1Outbound = targetSession.TrackQoS1Publish(publish.Topic, publish.Payload);
-                        await targetSession.Connection.SendAsync(qos1Outbound, CancellationToken.None).ConfigureAwait(false);
+                        if (effectiveQoS == MqttQoS.AtLeastOnce)
+                        {
+                            PublishPacket qos1Outbound = targetSession.TrackQoS1Publish(publish.Topic, publish.Payload);
+                            await targetSession.Connection.SendAsync(qos1Outbound, CancellationToken.None).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            // [MQTT-3.3.1-9] Retained messages are not stored; forwarded PUBLISH has RETAIN = 0.
+                            qos0Outbound ??= PublishPacket.CreateQoS0(publish.Topic, publish.Payload, retain: false);
+                            await targetSession.Connection.SendAsync(qos0Outbound, CancellationToken.None).ConfigureAwait(false);
+                        }
                     }
-                    else
+                    else if (offlineState is not null && effectiveQoS == MqttQoS.AtLeastOnce)
                     {
-                        // [MQTT-3.3.1-9] Retained messages are not stored; forwarded PUBLISH has RETAIN = 0.
-                        qos0Outbound ??= PublishPacket.CreateQoS0(publish.Topic, publish.Payload, retain: false);
-                        await targetSession.Connection.SendAsync(qos0Outbound, CancellationToken.None).ConfigureAwait(false);
+                        offlineState.TryEnqueueOfflineQoS1(
+                            publish.Topic,
+                            publish.Payload,
+                            _options.MaxOfflineQueueMessages,
+                            _options.MaxOfflineQueueBytes);
                     }
                 }
                 catch (Exception)
