@@ -64,4 +64,22 @@ public sealed class BrokerOptions
     /// QoS 0 PUBLISH packets are dropped. Non-positive values disable the byte cap. Defaults to 16 MiB.
     /// </summary>
     public int MaxOutboundQueueBytes { get; set; } = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// Maximum number of QoS 1 PUBLISH messages queued while a CleanSession = 0 client is offline.
+    /// Non-positive values disable the message-count cap. Defaults to 1,000.
+    /// </summary>
+    public int MaxOfflineQueueMessages { get; set; } = 1_000;
+
+    /// <summary>
+    /// Maximum estimated payload bytes queued while a CleanSession = 0 client is offline.
+    /// Non-positive values disable the byte cap. Defaults to 16 MiB.
+    /// </summary>
+    public int MaxOfflineQueueBytes { get; set; } = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// Duration an offline CleanSession = 0 session is retained before expiration.
+    /// <see cref="TimeSpan.Zero"/> or negative values keep offline sessions indefinitely in memory.
+    /// </summary>
+    public TimeSpan OfflineSessionExpiry { get; set; } = TimeSpan.Zero;
 }

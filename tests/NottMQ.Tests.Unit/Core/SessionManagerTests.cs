@@ -89,4 +89,126 @@ public class SessionManagerTests
         session.HasKeepAliveExpired(start.AddSeconds(15), 1.5).Should().BeFalse();
         session.HasKeepAliveExpired(start.AddSeconds(15.1), 1.5).Should().BeTrue();
     }
+
+    [Fact]
+    public async Task TryRegisterSession_CleanSessionFalse_DisconnectThenReconnect_ResumesSessionWithSessionPresent()
+    {
+        var manager = new SessionManager();
+
+        var first = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "persist-1", CleanSession = false },
+            new FakeClientConnection("c1"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+
+        first.SessionPresent.Should().BeFalse();
+        first.EvictedSessionId.Should().BeNull();
+
+        manager.DetachOrRemoveSession(first.Session).Should().BeTrue();
+        manager.ActiveSessionCount.Should().Be(0);
+        manager.StoredSessionCount.Should().Be(1);
+        manager.TryGetSessionOrOfflineState(first.Session.Id, out ClientSession? onlineBefore, out PersistentSessionState? offlineBefore)
+            .Should().BeTrue();
+        onlineBefore.Should().BeNull();
+        offlineBefore.Should().BeSameAs(first.Session.State);
+
+        var resumed = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "persist-1", CleanSession = false },
+            new FakeClientConnection("c2"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+
+        resumed.SessionPresent.Should().BeTrue();
+        resumed.EvictedSessionId.Should().BeNull();
+        resumed.Session.Id.Should().Be(first.Session.Id);
+        resumed.Session.State.Should().BeSameAs(first.Session.State);
+        manager.ActiveSessionCount.Should().Be(1);
+        manager.StoredSessionCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task TryRegisterSession_CleanSessionTrue_AfterOfflineCleanSessionFalse_EvictsStoredState()
+    {
+        var manager = new SessionManager();
+
+        var first = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "persist-2", CleanSession = false },
+            new FakeClientConnection("c1"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+        manager.DetachOrRemoveSession(first.Session).Should().BeTrue();
+
+        var clean = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "persist-2", CleanSession = true },
+            new FakeClientConnection("c2"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+
+        clean.SessionPresent.Should().BeFalse();
+        clean.EvictedSessionId.Should().Be(first.Session.Id);
+        clean.Session.Id.Should().NotBe(first.Session.Id);
+        manager.StoredSessionCount.Should().Be(0);
+        manager.ActiveSessionCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task TryRegisterSession_OnlineTakeover_CleanSessionFalseByCleanSessionFalse_PreservesStateAndSessionPresent()
+    {
+        var manager = new SessionManager();
+        var oldConn = new FakeClientConnection("old");
+        var newConn = new FakeClientConnection("new");
+
+        var first = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "takeover-persist", CleanSession = false },
+            oldConn)).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+
+        var second = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "takeover-persist", CleanSession = false },
+            newConn)).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+
+        oldConn.IsClosed.Should().BeTrue();
+        second.SessionPresent.Should().BeTrue();
+        second.EvictedSessionId.Should().BeNull();
+        second.Session.Id.Should().Be(first.Session.Id);
+
+        // Late detach from the overtaken connection must not detach the new active connection.
+        manager.DetachOrRemoveSession(first.Session).Should().BeFalse();
+        manager.ActiveSessionCount.Should().Be(1);
+        manager.StoredSessionCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task TryRegisterSession_OnlineTakeover_CleanSessionFalseByCleanSessionTrue_EvictsStoredState()
+    {
+        var manager = new SessionManager();
+        var oldConn = new FakeClientConnection("old");
+
+        var first = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "takeover-clean", CleanSession = false },
+            oldConn)).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+
+        var second = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "takeover-clean", CleanSession = true },
+            new FakeClientConnection("new"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+
+        oldConn.IsClosed.Should().BeTrue();
+        second.SessionPresent.Should().BeFalse();
+        second.EvictedSessionId.Should().Be(first.Session.Id);
+        second.Session.Id.Should().NotBe(first.Session.Id);
+        manager.StoredSessionCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task TryRegisterSession_CleanSessionFalse_ExpiredOfflineSession_IsEvicted()
+    {
+        var clock = new FakeTimeProvider(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var manager = new SessionManager(clock, offlineSessionExpiry: TimeSpan.FromSeconds(10));
+
+        var first = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "expiring", CleanSession = false },
+            new FakeClientConnection("c1"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+        manager.DetachOrRemoveSession(first.Session).Should().BeTrue();
+
+        clock.Advance(TimeSpan.FromSeconds(11));
+
+        var next = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "expiring", CleanSession = false },
+            new FakeClientConnection("c2"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+
+        next.SessionPresent.Should().BeFalse();
+        next.EvictedSessionId.Should().Be(first.Session.Id);
+        next.Session.Id.Should().NotBe(first.Session.Id);
+    }
 }

@@ -24,7 +24,7 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
     private int _stopped;
 
     public int Port { get; private set; }
-    public SessionManager SessionManager { get; } = new();
+    public SessionManager SessionManager { get; } = new(offlineSessionExpiry: (options ?? new BrokerOptions()).OfflineSessionExpiry);
     public TopicTrie TopicTrie { get; } = new();
 
     public Task StartAsync(CancellationToken cancellationToken = default)
