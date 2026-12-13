@@ -292,6 +292,52 @@ public class ConnectLifecycleTests
         await broker.StopAsync();
     }
 
+    [Fact]
+    public async Task KeepAliveWatchdog_RespectsCustomKeepAliveMultiplier()
+    {
+        await using var broker = new NottMQBroker(new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0,
+            KeepAliveMultiplier = 3.0,
+            KeepAliveCheckInterval = TimeSpan.FromMilliseconds(50)
+        });
+        await broker.StartAsync();
+
+        using var rawClient = new TcpClient();
+        await rawClient.ConnectAsync(IPAddress.Loopback, broker.Port);
+        await using NetworkStream stream = rawClient.GetStream();
+
+        // CONNECT with KeepAlive = 1 second. With multiplier 3.0, timeout is 3.0s (not default 1.5s).
+        byte[] connect =
+        [
+            0x10, 0x10, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x02, 0x00, 0x01,
+            0x00, 0x04, (byte)'m', (byte)'u', (byte)'l', (byte)'t'
+        ];
+        await stream.WriteAsync(connect);
+        await stream.FlushAsync();
+
+        byte[] connAck = new byte[4];
+        using var connAckCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await stream.ReadExactlyAsync(connAck, connAckCts.Token);
+        connAck.Should().Equal(0x20, 0x02, 0x00, 0x00);
+
+        // Wait 2.0s (past default 1.5x, still below custom 3.0x) and verify PINGREQ still succeeds.
+        await Task.Delay(TimeSpan.FromMilliseconds(2000));
+        await stream.WriteAsync(new byte[] { 0xC0, 0x00 });
+        await stream.FlushAsync();
+
+        byte[] pingResp = new byte[2];
+        using var pingCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await stream.ReadExactlyAsync(pingResp, pingCts.Token);
+        pingResp.Should().Equal(0xD0, 0x00);
+
+        // Now stay silent past 3.0s and verify the broker closes the connection.
+        using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        int read = await stream.ReadAsync(new byte[1], closeCts.Token);
+        read.Should().Be(0);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;

@@ -300,4 +300,49 @@ public class SessionManagerTests
         manager.TryGetOfflineState("old-client", out _).Should().BeFalse();
         manager.TryGetOfflineState("fresh-client", out _).Should().BeTrue();
     }
+
+    [Fact]
+    public async Task TryRegisterSession_ClientIdIsCaseSensitive_KeepsBothSessionsActive()
+    {
+        var manager = new SessionManager();
+        var upperConn = new FakeClientConnection("upper");
+        var lowerConn = new FakeClientConnection("lower");
+
+        var upper = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "Abc", CleanSession = true },
+            upperConn)).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+
+        var lower = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "abc", CleanSession = true },
+            lowerConn)).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+
+        upperConn.IsClosed.Should().BeFalse();
+        lowerConn.IsClosed.Should().BeFalse();
+        manager.ActiveSessionCount.Should().Be(2);
+        manager.TryGetSession("Abc", out ClientSession? foundUpper).Should().BeTrue();
+        manager.TryGetSession("abc", out ClientSession? foundLower).Should().BeTrue();
+        foundUpper.Should().BeSameAs(upper.Session);
+        foundLower.Should().BeSameAs(lower.Session);
+    }
+
+    [Fact]
+    public async Task TryRegisterSession_BulkEmptyClientIds_GenerateUniqueIdsWithoutCollisions()
+    {
+        const int count = 500;
+        var manager = new SessionManager();
+        var generatedIds = new HashSet<string>(StringComparer.Ordinal);
+
+        for (int i = 0; i < count; i++)
+        {
+            var conn = new FakeClientConnection($"anon-{i}");
+            var accepted = (await manager.TryRegisterSessionAsync(
+                new ConnectPacket { ClientId = "", CleanSession = true },
+                conn)).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+
+            generatedIds.Add(accepted.Session.ClientId).Should().BeTrue("every generated ClientId must be unique");
+            conn.IsClosed.Should().BeFalse();
+        }
+
+        manager.ActiveSessionCount.Should().Be(count);
+    }
 }

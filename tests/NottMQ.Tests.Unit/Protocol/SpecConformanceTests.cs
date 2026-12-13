@@ -207,7 +207,7 @@ public class SpecConformanceTests
         // SUBACK invalid return code
         { "SUBACK invalid return code 0x03", [0x90, 0x03, 0x00, 0x01, 0x03] },
         // CONNECT rules: protocol name, WillQoS/WillRetain without WillFlag, WillQoS=3
-        { "CONNECT wrong protocol name", [0x10, 0x06, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'I', (byte)'s'] },
+        { "CONNECT wrong protocol name", [0x10, 0x0E, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'I', (byte)'s', 0x04, 0x02, 0x00, 0x3C, 0x00, 0x02, (byte)'c', (byte)'1'] },
         { "CONNECT WillQoS=1 when WillFlag=0", [0x10, 0x0A, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x0A, 0x00, 0x3C] },
         { "CONNECT WillQoS=3", [0x10, 0x0A, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x1C, 0x00, 0x3C] },
         // Ill-formed UTF-8 & U+0000 in ClientId
@@ -346,5 +346,73 @@ public class SpecConformanceTests
 
         act.Should().Throw<MqttProtocolException>();
         sequence.Length.Should().Be(shortHttp.Length);
+    }
+
+    [Fact]
+    public void Decoder_ConnectWrongProtocolName_CompletePacket_ThrowsMqtt3121()
+    {
+        // Complete CONNECT packet with wrong protocol name "MQIs" so failure must come from protocol-name check, not EOF.
+        byte[] bytes =
+        [
+            0x10, 0x0E,
+            0x00, 0x04, (byte)'M', (byte)'Q', (byte)'I', (byte)'s',
+            0x04, 0x02, 0x00, 0x3C,
+            0x00, 0x02, (byte)'c', (byte)'1'
+        ];
+        var sequence = new ReadOnlySequence<byte>(bytes);
+
+        Action act = () => MqttDecoder.TryDecode(ref sequence, out _);
+
+        act.Should().Throw<MqttProtocolException>().WithMessage("*[MQTT-3.1.2-1]*");
+    }
+
+    [Theory]
+    [InlineData(0x04)]
+    [InlineData(0xFC)]
+    public void Decoder_SubscribeReservedQoSBits_ThrowsMqtt3834(byte invalidQoSByte)
+    {
+        byte[] bytes = [0x82, 0x06, 0x00, 0x01, 0x00, 0x01, (byte)'a', invalidQoSByte];
+        var sequence = new ReadOnlySequence<byte>(bytes);
+
+        Action act = () => MqttDecoder.TryDecode(ref sequence, out _);
+
+        act.Should().Throw<MqttProtocolException>().WithMessage("*[MQTT-3.8.3-4]*");
+    }
+
+    [Fact]
+    public void Decoder_UnsubscribeValidThenInvalidFilter_ThrowsProtocolException()
+    {
+        // UNSUBSCRIBE with valid filter "a" followed by invalid filter "a/#/b".
+        byte[] bytes =
+        [
+            0xA2, 0x0C,
+            0x00, 0x01,
+            0x00, 0x01, (byte)'a',
+            0x00, 0x05, (byte)'a', (byte)'/', (byte)'#', (byte)'/', (byte)'b'
+        ];
+        var sequence = new ReadOnlySequence<byte>(bytes);
+
+        Action act = () => MqttDecoder.TryDecode(ref sequence, out _);
+
+        act.Should().Throw<MqttProtocolException>().WithMessage("*[MQTT-4.7.*");
+    }
+
+    [Fact]
+    public void Decoder_MaxPacketSizeBoundary_AllowsExactLimitAndRejectsOneByteOver()
+    {
+        var publish = PublishPacket.CreateQoS0(TopicName.Parse("sensors/temp"), "1234567890"u8.ToArray());
+        var writer = new ArrayBufferWriter<byte>();
+        MqttEncoder.Encode(publish, writer);
+        byte[] wireBytes = writer.WrittenSpan.ToArray();
+        int exactSize = wireBytes.Length;
+
+        var exactSeq = new ReadOnlySequence<byte>(wireBytes);
+        MqttDecoder.TryDecode(exactSeq, out MqttPacket? decoded, out _, out _, maxPacketSize: exactSize)
+            .Should().BeTrue();
+        decoded.Should().Be(publish);
+
+        var overSeq = new ReadOnlySequence<byte>(wireBytes);
+        Action actOver = () => MqttDecoder.TryDecode(overSeq, out _, out _, out _, maxPacketSize: exactSize - 1);
+        actOver.Should().Throw<MqttProtocolException>().WithMessage("*exceeds maximum allowed*");
     }
 }

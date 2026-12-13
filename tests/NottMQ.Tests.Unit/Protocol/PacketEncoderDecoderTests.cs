@@ -257,6 +257,41 @@ public class PacketEncoderDecoderTests
         emptyUnsub.Should().Throw<NottMQ.Protocol.Exceptions.MqttProtocolException>();
     }
 
+    [Fact]
+    public async Task Encode_ConcurrentThreads_DoNotCorruptSharedScratchBuffers()
+    {
+        const int threadCount = 12;
+        const int iterationsPerThread = 500;
+        using var startBarrier = new Barrier(threadCount);
+
+        Task[] tasks = Enumerable.Range(0, threadCount).Select(threadIndex => Task.Run(() =>
+        {
+            startBarrier.SignalAndWait();
+            var writer = new ArrayBufferWriter<byte>(256);
+
+            for (int i = 0; i < iterationsPerThread; i++)
+            {
+                writer.ResetWrittenCount();
+                byte[] payload = new byte[16 + (i % 64)];
+                Array.Fill(payload, (byte)((threadIndex * 31 + i) & 0xFF));
+
+                var expected = PublishPacket.CreateQoS1(
+                    TopicName.Parse($"t{threadIndex}/msg/{i}"),
+                    PacketId.Parse((ushort)((i % ushort.MaxValue) + 1)),
+                    payload);
+
+                MqttEncoder.Encode(expected, writer);
+
+                var seq = new ReadOnlySequence<byte>(writer.WrittenMemory);
+                MqttDecoder.TryDecode(ref seq, out MqttPacket? decoded).Should().BeTrue();
+                seq.Length.Should().Be(0);
+                decoded.Should().Be(expected);
+            }
+        })).ToArray();
+
+        await Task.WhenAll(tasks);
+    }
+
     private static byte[] EncodeToBytes(MqttPacket packet)
     {
         var writer = new ArrayBufferWriter<byte>();

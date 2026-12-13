@@ -152,6 +152,12 @@ public partial class ValidatedPrimitivesTests
         (f1 == f2).Should().BeTrue();
         (f1 != f3).Should().BeTrue();
         f1.ToString().Should().Be("sensors/+");
+
+        TopicFilter upperFilter = TopicFilter.Parse("A/b");
+        TopicFilter lowerFilter = TopicFilter.Parse("a/b");
+        upperFilter.Equals(lowerFilter).Should().BeFalse();
+        (upperFilter == lowerFilter).Should().BeFalse();
+        (upperFilter != lowerFilter).Should().BeTrue();
     }
 
     [Fact]
