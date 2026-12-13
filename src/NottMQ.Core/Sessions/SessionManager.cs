@@ -167,7 +167,8 @@ public sealed class SessionManager
         ConnectPacket connect,
         IClientConnection connection,
         CancellationToken cancellationToken = default,
-        Func<string, CancellationToken, ValueTask>? closeHandler = null)
+        Func<string, CancellationToken, ValueTask>? closeHandler = null,
+        Func<ClientSession, MqttWill?, ValueTask>? onSessionTakeoverAsync = null)
     {
         ArgumentNullException.ThrowIfNull(connect);
         ArgumentNullException.ThrowIfNull(connection);
@@ -194,6 +195,7 @@ public sealed class SessionManager
         while (true)
         {
             ClientSession? sessionToClose;
+            MqttWill? takeoverWill = null;
             lock (_stateLock)
             {
                 if (_onlineSessions.TryGetValue(clientId, out ClientSession? existingOnline))
@@ -206,6 +208,11 @@ public sealed class SessionManager
                         _offlineSessions[clientId] = existingOnline.State;
                     }
 
+                    // Atomically claim the evicted session's Will before closing it so the Will is published
+                    // deterministically before the new session registers and cannot race asynchronously.
+                    takeoverWill = onSessionTakeoverAsync is not null && !existingOnline.IsCleanDisconnect
+                        ? existingOnline.ConsumeWill()
+                        : null;
                     sessionToClose = existingOnline;
                 }
                 else
@@ -258,6 +265,10 @@ public sealed class SessionManager
             }
 
             await sessionToClose.CloseAsync("Session takeover", cancellationToken).ConfigureAwait(false);
+            if (onSessionTakeoverAsync is not null)
+            {
+                await onSessionTakeoverAsync(sessionToClose, takeoverWill).ConfigureAwait(false);
+            }
         }
     }
 

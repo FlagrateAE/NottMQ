@@ -160,7 +160,7 @@ public sealed class MqttConnectionHandler
         }
 
         SessionRegistrationResult registration = await _sessionManager
-            .TryRegisterSessionAsync(connect, _connection, cancellationToken, CloseAsync)
+            .TryRegisterSessionAsync(connect, _connection, cancellationToken, CloseAsync, HandleSessionTakeoverAsync)
             .ConfigureAwait(false);
 
         switch (registration)
@@ -324,11 +324,30 @@ public sealed class MqttConnectionHandler
         }
     }
 
+    private async ValueTask HandleSessionTakeoverAsync(ClientSession evictedSession, MqttWill? will)
+    {
+        if (evictedSession.CleanSession)
+        {
+            _topicTrie.UnsubscribeAll(evictedSession.Id);
+        }
+
+        if (will is not null)
+        {
+            await PublishToSubscribersAsync(
+                will.Topic,
+                will.Message,
+                will.QoS,
+                will.Retain,
+                excludeSessionId: evictedSession.Id).ConfigureAwait(false);
+        }
+    }
+
     private async ValueTask PublishToSubscribersAsync(
         TopicName topic,
         ReadOnlyMemory<byte> payload,
         MqttQoS qualityOfService,
-        bool retain)
+        bool retain,
+        SessionId? excludeSessionId = null)
     {
         if (retain)
         {
@@ -349,6 +368,10 @@ public sealed class MqttConnectionHandler
 
             foreach (TopicMatch match in matches)
             {
+                if (excludeSessionId.HasValue && match.SessionId == excludeSessionId.Value)
+                {
+                    continue;
+                }
                 if (!_sessionManager.TryGetSessionOrOfflineState(
                         match.SessionId,
                         out ClientSession? targetSession,

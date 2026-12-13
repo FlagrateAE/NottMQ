@@ -227,4 +227,57 @@ public class LwtHandlerTests
             .Which.Should().BeOfType<PublishPacket>().Subject;
         delivered.Payload.ToArray().Should().Equal("takeover-lwt"u8.ToArray());
     }
+
+    [Fact]
+    public async Task SessionTakeover_PublishesWillBeforeNewSessionRegisters_AndLateDisconnectDoesNotOverwriteRetained()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        using var retained = new RetainedMessageStore();
+        TopicName statusTopic = TopicName.Parse("devices/dev-1/status");
+
+        var observerConn = new FakeClientConnection("obs");
+        var observer = new MqttConnectionHandler(observerConn, sessions, trie, new BrokerOptions(), retained);
+        await observer.HandlePacketAsync(new ConnectPacket { ClientId = "observer" });
+        await observer.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("devices/dev-1/status"), MqttQoS.AtLeastOnce)]
+        });
+        observerConn.SentPackets.Clear();
+
+        var oldConn = new FakeClientConnection("old");
+        var oldHandler = new MqttConnectionHandler(oldConn, sessions, trie, new BrokerOptions(), retained);
+        await oldHandler.HandlePacketAsync(new ConnectPacket
+        {
+            ClientId = "dev-1",
+            CleanSession = false,
+            Will = new MqttWill(statusTopic, "offline"u8.ToArray(), MqttQoS.AtLeastOnce, Retain: true)
+        });
+        await oldHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("devices/dev-1/status"), MqttQoS.AtLeastOnce)]
+        });
+
+        // Reconnect with same ClientId and CleanSession = 0 (reuses SessionId) BEFORE oldHandler.OnDisconnectedAsync runs.
+        var newConn = new FakeClientConnection("new");
+        var newHandler = new MqttConnectionHandler(newConn, sessions, trie, new BrokerOptions(), retained);
+        await newHandler.HandlePacketAsync(new ConnectPacket { ClientId = "dev-1", CleanSession = false });
+
+        // Observer already received the Will during takeover, and the new session did not receive its own stale Will.
+        observerConn.SentPackets.OfType<PublishPacket>().Should().ContainSingle()
+            .Which.Payload.ToArray().Should().Equal("offline"u8.ToArray());
+        newConn.SentPackets.OfType<PublishPacket>().Should().BeEmpty();
+
+        // New session publishes retained "online" status.
+        await newHandler.HandlePacketAsync(PublishPacket.CreateQoS0(statusTopic, "online"u8.ToArray(), retain: true));
+
+        // Late OnDisconnectedAsync on the evicted handler must NOT re-publish the old Will or overwrite "online".
+        await oldHandler.OnDisconnectedAsync();
+
+        retained.TryGet(statusTopic, out RetainedMessage? stored).Should().BeTrue();
+        stored!.Payload.ToArray().Should().Equal("online"u8.ToArray());
+        observerConn.SentPackets.OfType<PublishPacket>().Should().HaveCount(2);
+    }
 }
