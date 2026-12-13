@@ -82,4 +82,16 @@ public sealed class BrokerOptions
     /// <see cref="TimeSpan.Zero"/> or negative values keep offline sessions indefinitely in memory.
     /// </summary>
     public TimeSpan OfflineSessionExpiry { get; set; } = TimeSpan.Zero;
+
+    /// <summary>
+    /// Maximum number of retained messages stored in memory across all topics.
+    /// Non-positive values disable the message-count cap. Defaults to 10,000.
+    /// </summary>
+    public int MaxRetainedMessages { get; set; } = 10_000;
+
+    /// <summary>
+    /// Maximum estimated payload bytes stored across all retained messages in memory.
+    /// Non-positive values disable the byte cap. Defaults to 16 MiB.
+    /// </summary>
+    public int MaxRetainedBytes { get; set; } = 16 * 1024 * 1024;
 }
