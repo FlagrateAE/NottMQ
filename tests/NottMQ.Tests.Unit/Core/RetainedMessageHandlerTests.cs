@@ -171,4 +171,60 @@ public class RetainedMessageHandlerTests
         await qos1Handler.HandlePacketAsync(new PubAckPacket { PacketId = qos1Delivered.PacketId!.Value });
         qos1Handler.Session.InflightQoS1Count.Should().Be(0);
     }
+
+    [Fact]
+    public async Task PublishWithRetainQoS1_SendsPubAckAndStoresQoS1Retained()
+    {
+        var sessions = new SessionManager();
+        var trie = new TopicTrie();
+        using var retained = new RetainedMessageStore();
+
+        var pubConn = new FakeClientConnection();
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie, new BrokerOptions(), retained);
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub-qos1" });
+        pubConn.SentPackets.Clear();
+
+        await pubHandler.HandlePacketAsync(PublishPacket.CreateQoS1(
+            TopicName.Parse("events/boot"),
+            PacketId.Parse(7),
+            "ok"u8.ToArray(),
+            retain: true));
+
+        pubConn.SentPackets.Should().ContainSingle()
+            .Which.Should().BeOfType<PubAckPacket>()
+            .Which.PacketId.Value.Should().Be(7);
+
+        retained.TryGet(TopicName.Parse("events/boot"), out RetainedMessage? stored).Should().BeTrue();
+        stored!.QualityOfService.Should().Be(MqttQoS.AtLeastOnce);
+    }
+
+    [Fact]
+    public async Task Subscribe_MultipleFilters_DeliversRetainedForEachFilter()
+    {
+        var sessions = new SessionManager();
+        var trie = new TopicTrie();
+        using var retained = new RetainedMessageStore();
+        retained.Set(TopicName.Parse("f/one"), "1"u8.ToArray(), MqttQoS.AtMostOnce);
+        retained.Set(TopicName.Parse("f/two"), "2"u8.ToArray(), MqttQoS.AtMostOnce);
+
+        var subConn = new FakeClientConnection();
+        var subHandler = new MqttConnectionHandler(subConn, sessions, trie, new BrokerOptions(), retained);
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "sub-multi" });
+        subConn.SentPackets.Clear();
+
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(9),
+            Subscriptions =
+            [
+                new TopicSubscription(TopicFilter.Parse("f/one"), MqttQoS.AtMostOnce),
+                new TopicSubscription(TopicFilter.Parse("f/two"), MqttQoS.AtLeastOnce)
+            ]
+        });
+
+        subConn.SentPackets.Should().HaveCount(3);
+        subConn.SentPackets[0].Should().BeOfType<SubAckPacket>();
+        subConn.SentPackets[1].Should().BeOfType<PublishPacket>().Which.Topic.Value.Should().Be("f/one");
+        subConn.SentPackets[2].Should().BeOfType<PublishPacket>().Which.Topic.Value.Should().Be("f/two");
+    }
 }
