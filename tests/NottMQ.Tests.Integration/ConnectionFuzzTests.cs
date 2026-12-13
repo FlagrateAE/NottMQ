@@ -211,6 +211,54 @@ public class ConnectionFuzzTests
         await AssertBrokerHealthyViaPingAsync(broker.Port);
     }
 
+    [Fact]
+    public async Task OversizedPublishAfterConnect_ClosesConnectionImmediately()
+    {
+        await using var broker = new NottMQBroker(new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0,
+            MaxPacketSize = 512,
+            ConnectTimeout = TimeSpan.FromSeconds(30)
+        });
+        await broker.StartAsync();
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, broker.Port);
+        await using NetworkStream stream = client.GetStream();
+
+        byte[] connect =
+        [
+            0x10, 0x10, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x02, 0x00, 0x3C,
+            0x00, 0x04, (byte)'o', (byte)'v', (byte)'e', (byte)'r'
+        ];
+        await stream.WriteAsync(connect);
+        await stream.FlushAsync();
+
+        byte[] connAck = new byte[4];
+        using var connAckCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await stream.ReadExactlyAsync(connAck, connAckCts.Token);
+        connAck.Should().Equal(0x20, 0x02, 0x00, 0x00);
+
+        // Send a post-CONNECT PUBLISH whose total size (604 bytes) exceeds MaxPacketSize (512).
+        byte[] oversizedPublish = new byte[604];
+        oversizedPublish[0] = 0x30;
+        oversizedPublish[1] = 0xD9; // Remaining Length = 601 (0xD9, 0x04)
+        oversizedPublish[2] = 0x04;
+        oversizedPublish[3] = 0x00;
+        oversizedPublish[4] = 0x01;
+        oversizedPublish[5] = (byte)'t';
+        await stream.WriteAsync(oversizedPublish);
+        await stream.FlushAsync();
+
+        using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        byte[] probe = new byte[16];
+        int read = await stream.ReadAsync(probe, closeCts.Token);
+
+        read.Should().Be(0);
+        await AssertBrokerHealthyViaPingAsync(broker.Port);
+    }
+
     private static async Task AssertBrokerHealthyViaPingAsync(int port)
     {
         using var rawClient = new TcpClient();

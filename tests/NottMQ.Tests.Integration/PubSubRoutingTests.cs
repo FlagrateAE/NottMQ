@@ -404,6 +404,77 @@ public class PubSubRoutingTests
         await stopAct.Should().NotThrowAsync();
     }
 
+    [Fact]
+    public async Task ManyConcurrentPublishersToSingleSubscriber_DeliverAllPacketsUncorrupted()
+    {
+        const int publisherCount = 8;
+        const int messagesPerPublisher = 50;
+        const int totalExpected = publisherCount * messagesPerPublisher;
+
+        await using NottMQBroker broker = await StartBrokerAsync();
+        using IMqttClient subscriber = await ConnectClientAsync(broker.Port, "it-fanin-sub");
+
+        var received = new ConcurrentBag<string>();
+        var allReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        subscriber.ApplicationMessageReceivedAsync += args =>
+        {
+            received.Add(Encoding.UTF8.GetString(args.ApplicationMessage.Payload));
+            if (received.Count == totalExpected)
+            {
+                allReceived.TrySetResult();
+            }
+
+            return Task.CompletedTask;
+        };
+
+        await subscriber.SubscribeAsync("fanin/stream", MqttQualityOfServiceLevel.AtLeastOnce);
+
+        var publishers = new IMqttClient[publisherCount];
+        for (int p = 0; p < publisherCount; p++)
+        {
+            publishers[p] = await ConnectClientAsync(broker.Port, $"it-fanin-pub-{p}");
+        }
+
+        try
+        {
+            var expected = new HashSet<string>(StringComparer.Ordinal);
+            for (int p = 0; p < publisherCount; p++)
+            {
+                for (int m = 0; m < messagesPerPublisher; m++)
+                {
+                    expected.Add($"pub-{p}-msg-{m}");
+                }
+            }
+
+            Task[] sendTasks = Enumerable.Range(0, publisherCount).Select(p => Task.Run(async () =>
+            {
+                for (int m = 0; m < messagesPerPublisher; m++)
+                {
+                    await publishers[p].PublishStringAsync(
+                        "fanin/stream",
+                        $"pub-{p}-msg-{m}",
+                        MqttQualityOfServiceLevel.AtLeastOnce);
+                }
+            })).ToArray();
+
+            await Task.WhenAll(sendTasks);
+            await allReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            received.Should().HaveCount(totalExpected);
+            received.ToHashSet(StringComparer.Ordinal).Should().BeEquivalentTo(expected);
+        }
+        finally
+        {
+            foreach (IMqttClient pub in publishers)
+            {
+                await pub.DisconnectAsync();
+                pub.Dispose();
+            }
+        }
+
+        await subscriber.DisconnectAsync();
+    }
+
     private static async Task SendPacketAsync(NetworkStream stream, MqttPacket packet)
     {
         var writer = new ArrayBufferWriter<byte>();
