@@ -142,9 +142,10 @@ public class CleanSessionTests
         {
             await rawSub1.ConnectAsync(IPAddress.Loopback, broker.Port);
             await using NetworkStream stream1 = rawSub1.GetStream();
+            var reader1 = new PacketReader(stream1);
 
             await SendPacketAsync(stream1, new ConnectPacket { ClientId = "it-cs-dup", CleanSession = false });
-            ConnAckPacket connAck1 = (await ReadPacketAsync(stream1)).Should().BeOfType<ConnAckPacket>().Which;
+            ConnAckPacket connAck1 = (await reader1.ReadPacketAsync()).Should().BeOfType<ConnAckPacket>().Which;
             connAck1.SessionPresent.Should().BeFalse();
 
             await SendPacketAsync(stream1, new SubscribePacket
@@ -152,12 +153,12 @@ public class CleanSessionTests
                 PacketId = PacketId.Parse(1),
                 Subscriptions = [new TopicSubscription(TopicFilter.Parse("dup/t"), MqttQoS.AtLeastOnce)]
             });
-            (await ReadPacketAsync(stream1)).Should().BeOfType<SubAckPacket>();
+            (await reader1.ReadPacketAsync()).Should().BeOfType<SubAckPacket>();
 
             using IMqttClient pub = await ConnectClientAsync(broker.Port, "it-cs-pub-3", cleanSession: true);
             await pub.PublishStringAsync("dup/t", "unacked", MqttQualityOfServiceLevel.AtLeastOnce);
 
-            PublishPacket delivered = (await ReadPacketAsync(stream1)).Should().BeOfType<PublishPacket>().Which;
+            PublishPacket delivered = (await reader1.ReadPacketAsync()).Should().BeOfType<PublishPacket>().Which;
             delivered.Duplicate.Should().BeFalse();
             initialPacketId = delivered.PacketId!.Value.Value;
             // Drop TCP connection without sending PUBACK.
@@ -168,12 +169,13 @@ public class CleanSessionTests
         using var rawSub2 = new TcpClient();
         await rawSub2.ConnectAsync(IPAddress.Loopback, broker.Port);
         await using NetworkStream stream2 = rawSub2.GetStream();
+        var reader2 = new PacketReader(stream2);
 
         await SendPacketAsync(stream2, new ConnectPacket { ClientId = "it-cs-dup", CleanSession = false });
-        ConnAckPacket connAck2 = (await ReadPacketAsync(stream2)).Should().BeOfType<ConnAckPacket>().Which;
+        ConnAckPacket connAck2 = (await reader2.ReadPacketAsync()).Should().BeOfType<ConnAckPacket>().Which;
         connAck2.SessionPresent.Should().BeTrue();
 
-        PublishPacket redelivered = (await ReadPacketAsync(stream2)).Should().BeOfType<PublishPacket>().Which;
+        PublishPacket redelivered = (await reader2.ReadPacketAsync()).Should().BeOfType<PublishPacket>().Which;
         redelivered.Duplicate.Should().BeTrue();
         redelivered.PacketId!.Value.Value.Should().Be(initialPacketId);
         Encoding.UTF8.GetString(redelivered.Payload.Span).Should().Be("unacked");
@@ -260,29 +262,35 @@ public class CleanSessionTests
         await stream.FlushAsync();
     }
 
-    private static async Task<MqttPacket> ReadPacketAsync(NetworkStream stream)
+    private sealed class PacketReader(NetworkStream stream)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var buffer = new List<byte>();
-        var temp = new byte[1024];
+        private readonly List<byte> _buffer = [];
+        private readonly byte[] _temp = new byte[1024];
 
-        while (true)
+        public async Task<MqttPacket> ReadPacketAsync()
         {
-            var seq = new ReadOnlySequence<byte>(buffer.ToArray());
-            if (MqttDecoder.TryDecode(ref seq, out MqttPacket? packet) && packet is not null)
-            {
-                return packet;
-            }
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
-            int read = await stream.ReadAsync(temp, cts.Token);
-            if (read == 0)
+            while (true)
             {
-                throw new EndOfStreamException("Connection closed before a complete MQTT packet arrived.");
-            }
+                var seq = new ReadOnlySequence<byte>(_buffer.ToArray());
+                if (MqttDecoder.TryDecode(ref seq, out MqttPacket? packet) && packet is not null)
+                {
+                    int consumed = _buffer.Count - (int)seq.Length;
+                    _buffer.RemoveRange(0, consumed);
+                    return packet;
+                }
 
-            for (int i = 0; i < read; i++)
-            {
-                buffer.Add(temp[i]);
+                int read = await stream.ReadAsync(_temp, cts.Token);
+                if (read == 0)
+                {
+                    throw new EndOfStreamException("Connection closed before a complete MQTT packet arrived.");
+                }
+
+                for (int i = 0; i < read; i++)
+                {
+                    _buffer.Add(_temp[i]);
+                }
             }
         }
     }
