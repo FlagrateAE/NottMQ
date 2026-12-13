@@ -41,7 +41,8 @@ public sealed class TcpClientConnection : IClientConnection
         TcpClient tcpClient,
         SessionManager sessionManager,
         TopicTrie topicTrie,
-        BrokerOptions options)
+        BrokerOptions options,
+        RetainedMessageStore? retainedStore = null)
     {
         ArgumentNullException.ThrowIfNull(tcpClient);
         ArgumentNullException.ThrowIfNull(sessionManager);
@@ -55,7 +56,7 @@ public sealed class TcpClientConnection : IClientConnection
         _stream = tcpClient.GetStream();
         _pipeReader = PipeReader.Create(_stream);
         _pipeWriter = PipeWriter.Create(_stream);
-        _handler = new MqttConnectionHandler(this, sessionManager, topicTrie, options);
+        _handler = new MqttConnectionHandler(this, sessionManager, topicTrie, options, retainedStore);
     }
 
     public string ConnectionId { get; }
