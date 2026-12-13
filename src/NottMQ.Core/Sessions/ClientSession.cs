@@ -95,8 +95,8 @@ public sealed class ClientSession
     /// <summary>
     /// Allocates a non-zero PacketId, creates a QoS 1 PUBLISH packet, and tracks it until acknowledged by PUBACK.
     /// </summary>
-    public PublishPacket TrackQoS1Publish(TopicName topic, ReadOnlyMemory<byte> payload) =>
-        State.TrackQoS1Publish(topic, payload);
+    public PublishPacket TrackQoS1Publish(TopicName topic, ReadOnlyMemory<byte> payload, bool retain = false) =>
+        State.TrackQoS1Publish(topic, payload, retain);
 
     public bool AcknowledgePubAck(PacketId packetId) =>
         State.AcknowledgePubAck(packetId);
