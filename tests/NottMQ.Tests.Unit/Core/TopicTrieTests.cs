@@ -302,4 +302,26 @@ public class TopicTrieTests
         trie.UnsubscribeAll(first).Should().Be(1);
         trie.Match(T("sensors/temp")).Should().Equal(new TopicMatch(second, MqttQoS.AtLeastOnce));
     }
+
+    [Fact]
+    public void SubscribeAndUnsubscribe_CaseDistinctFiltersOnSameSession_AreTrackedIndependently()
+    {
+        using var trie = new TopicTrie();
+        SessionId session = S("case-client");
+
+        trie.Subscribe(session, F("A/b"), MqttQoS.AtMostOnce).Should().BeTrue();
+        trie.Subscribe(session, F("a/b"), MqttQoS.AtLeastOnce).Should().BeTrue();
+        trie.SubscriptionCount.Should().Be(2);
+
+        trie.Match(T("A/b")).Should().Equal(new TopicMatch(session, MqttQoS.AtMostOnce));
+        trie.Match(T("a/b")).Should().Equal(new TopicMatch(session, MqttQoS.AtLeastOnce));
+
+        trie.Unsubscribe(session, F("A/b")).Should().BeTrue();
+        trie.SubscriptionCount.Should().Be(1);
+        trie.Match(T("A/b")).Should().BeEmpty();
+        trie.Match(T("a/b")).Should().Equal(new TopicMatch(session, MqttQoS.AtLeastOnce));
+
+        trie.Unsubscribe(session, F("a/b")).Should().BeTrue();
+        trie.SubscriptionCount.Should().Be(0);
+    }
 }

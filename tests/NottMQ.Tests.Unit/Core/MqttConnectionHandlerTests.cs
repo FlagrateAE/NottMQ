@@ -1407,4 +1407,84 @@ public class MqttConnectionHandlerTests
         handlerWithOwned.Dispose();
         handlerWithOwned.Dispose();
     }
+
+    [Fact]
+    public async Task HandlePublish_RenewsSessionKeepAliveActivity()
+    {
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(start);
+        var sessions = new SessionManager(clock);
+        using var trie = new TopicTrie();
+        var conn = new FakeClientConnection("pub");
+        using var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "ka-pub", KeepAliveSeconds = 10 });
+        handler.Session!.LastActivityUtc.Should().Be(start.UtcDateTime);
+
+        clock.Advance(TimeSpan.FromSeconds(7));
+        await handler.HandlePacketAsync(PublishPacket.CreateQoS0(TopicName.Parse("ka/ping"), "hi"u8.ToArray()));
+
+        handler.Session.LastActivityUtc.Should().Be(start.UtcDateTime.AddSeconds(7));
+    }
+
+    [Fact]
+    public async Task HandleSubscribe_RepeatedSameFilter_ReturnsSuccessSubAckEachTime()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var conn = new FakeClientConnection("sub");
+        using var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "resub-client" });
+        conn.SentPackets.Clear();
+
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("home/temp"), MqttQoS.AtMostOnce)]
+        });
+
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(2),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("home/temp"), MqttQoS.AtLeastOnce)]
+        });
+
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(3),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("home/temp"), MqttQoS.AtLeastOnce)]
+        });
+
+        var subAcks = conn.SentPackets.OfType<SubAckPacket>().ToList();
+        subAcks.Should().HaveCount(3);
+        subAcks[0].ReturnCodes.Should().Equal(SubscribeReturnCode.SuccessQoS0);
+        subAcks[1].ReturnCodes.Should().Equal(SubscribeReturnCode.SuccessQoS1);
+        subAcks[2].ReturnCodes.Should().Equal(SubscribeReturnCode.SuccessQoS1);
+        trie.SubscriptionCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task HandlePublish_SubscribedPublisher_ReceivesOwnPublishedMessage()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var conn = new FakeClientConnection("self");
+        using var handler = new MqttConnectionHandler(conn, sessions, trie);
+
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "self-echo" });
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("self/echo"), MqttQoS.AtMostOnce)]
+        });
+        conn.SentPackets.Clear();
+
+        await handler.HandlePacketAsync(PublishPacket.CreateQoS0(TopicName.Parse("self/echo"), "hello-self"u8.ToArray()));
+
+        PublishPacket delivered = conn.SentPackets.Should().ContainSingle()
+            .Which.Should().BeOfType<PublishPacket>().Subject;
+        delivered.Topic.Value.Should().Be("self/echo");
+        delivered.Payload.ToArray().Should().Equal("hello-self"u8.ToArray());
+    }
 }
