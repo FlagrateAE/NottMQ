@@ -469,4 +469,105 @@ public class SpecConformanceTests
         nullUnsubFilter.Should().Throw<MqttProtocolException>();
         writer.WrittenCount.Should().Be(0);
     }
+
+    [Theory]
+    [InlineData(0x0A)] // WillFlag=0, WillQoS=1, CleanSession=1
+    [InlineData(0x22)] // WillFlag=0, WillRetain=1, CleanSession=1
+    public void Decoder_ConnectWillFlagZeroWithNonZeroWillQoSOrRetain_ThrowsMqtt31211(byte connectFlags)
+    {
+        byte[] bytes =
+        [
+            0x10, 0x0E,
+            0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T',
+            0x04, connectFlags, 0x00, 0x3C,
+            0x00, 0x02, (byte)'c', (byte)'1'
+        ];
+        var seq = new ReadOnlySequence<byte>(bytes);
+
+        Action act = () => MqttDecoder.TryDecode(ref seq, out _);
+
+        act.Should().Throw<MqttProtocolException>().WithMessage("*[MQTT-3.1.2-11]*");
+    }
+
+    [Fact]
+    public void Decoder_ConnectWillQoS3_ThrowsMqtt31214()
+    {
+        // WillFlag=1 (0x04), WillQoS=3 (0x18), CleanSession=1 (0x02) -> 0x1E
+        byte[] bytes =
+        [
+            0x10, 0x14,
+            0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T',
+            0x04, 0x1E, 0x00, 0x3C,
+            0x00, 0x02, (byte)'c', (byte)'1',
+            0x00, 0x01, (byte)'w',
+            0x00, 0x01, (byte)'m'
+        ];
+        var seq = new ReadOnlySequence<byte>(bytes);
+
+        Action act = () => MqttDecoder.TryDecode(ref seq, out _);
+
+        act.Should().Throw<MqttProtocolException>().WithMessage("*[MQTT-3.1.2-14]*");
+    }
+
+    [Fact]
+    public void Decoder_ConnectUsernameWithoutPassword_DecodesNullPassword()
+    {
+        // UserNameFlag=1 (0x80), PasswordFlag=0, CleanSession=1 (0x02) -> 0x82
+        byte[] bytes =
+        [
+            0x10, 0x12,
+            0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T',
+            0x04, 0x82, 0x00, 0x3C,
+            0x00, 0x02, (byte)'c', (byte)'1',
+            0x00, 0x02, (byte)'u', (byte)'1'
+        ];
+        var seq = new ReadOnlySequence<byte>(bytes);
+
+        MqttDecoder.TryDecode(ref seq, out MqttPacket? packet).Should().BeTrue();
+        ConnectPacket connect = packet.Should().BeOfType<ConnectPacket>().Subject;
+        connect.Credentials.Should().NotBeNull();
+        connect.Credentials!.Username.Should().Be("u1");
+        connect.Credentials.Password.Should().BeNull();
+    }
+
+    [Fact]
+    public void Decoder_ConnectTruncatedFields_ReportsFieldNameInException()
+    {
+        // Truncated KeepAlive (only 1 byte instead of 2)
+        byte[] truncatedKeepAlive =
+        [
+            0x10, 0x09,
+            0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T',
+            0x04, 0x02, 0x00
+        ];
+        var seq1 = new ReadOnlySequence<byte>(truncatedKeepAlive);
+        Action act1 = () => MqttDecoder.TryDecode(ref seq1, out _);
+        act1.Should().Throw<MqttProtocolException>().WithMessage("*KeepAlive*");
+
+        // Truncated Client Identifier (declares 4 bytes, only 1 present)
+        byte[] truncatedClientId =
+        [
+            0x10, 0x0D,
+            0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T',
+            0x04, 0x02, 0x00, 0x3C,
+            0x00, 0x04, (byte)'c'
+        ];
+        var seq2 = new ReadOnlySequence<byte>(truncatedClientId);
+        Action act2 = () => MqttDecoder.TryDecode(ref seq2, out _);
+        act2.Should().Throw<MqttProtocolException>().WithMessage("*Client Identifier*");
+
+        // Truncated Will Message payload (declares 5 bytes, only 1 present)
+        byte[] truncatedWillPayload =
+        [
+            0x10, 0x14,
+            0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T',
+            0x04, 0x06, 0x00, 0x3C,
+            0x00, 0x02, (byte)'c', (byte)'1',
+            0x00, 0x01, (byte)'w',
+            0x00, 0x05, (byte)'x'
+        ];
+        var seq3 = new ReadOnlySequence<byte>(truncatedWillPayload);
+        Action act3 = () => MqttDecoder.TryDecode(ref seq3, out _);
+        act3.Should().Throw<MqttProtocolException>().WithMessage("*Will Message payload*");
+    }
 }

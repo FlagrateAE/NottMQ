@@ -1529,4 +1529,229 @@ public class MqttConnectionHandlerTests
             SubscribeReturnCode.SuccessQoS1);
         trie.SubscriptionCount.Should().Be(2);
     }
+
+    [Fact]
+    public void SessionId_And_BrokerOptions_Defaults_AreValid()
+    {
+        Action emptyId = () => SessionId.New("");
+        emptyId.Should().Throw<ArgumentException>();
+
+        var id = SessionId.New("client-42");
+        id.ToString().Should().Be($"client-42 ({id.InstanceId:N})");
+
+        var options = new NottMQ.Core.Configuration.BrokerOptions();
+        options.MaxOutboundQueueBytes.Should().Be(16 * 1024 * 1024);
+        options.MaxOfflineQueueBytes.Should().Be(16 * 1024 * 1024);
+    }
+
+    [Fact]
+    public async Task HandlePacket_NullPacket_ThrowsArgumentNullException()
+    {
+        var sessions = new SessionManager();
+        var conn = new FakeClientConnection("null-pkt");
+        using var handler = new MqttConnectionHandler(conn, sessions);
+
+        Func<Task> act = () => handler.HandlePacketAsync(null!).AsTask();
+
+        await act.Should().ThrowAsync<ArgumentNullException>();
+    }
+
+    [Fact]
+    public async Task CloseReasons_ArePopulatedForAllProtocolClosePaths()
+    {
+        var sessions = new SessionManager();
+
+        var c1 = new FakeClientConnection("c1");
+        using var h1 = new MqttConnectionHandler(c1, sessions);
+        await h1.HandlePacketAsync(PingReqPacket.Instance);
+        c1.CloseReason.Should().NotBeNullOrEmpty();
+
+        var c2 = new FakeClientConnection("c2");
+        using var h2 = new MqttConnectionHandler(c2, sessions);
+        await h2.HandlePacketAsync(new ConnectPacket { ClientId = "c2" });
+        await h2.HandlePacketAsync(new ConnectPacket { ClientId = "c2" });
+        c2.CloseReason.Should().NotBeNullOrEmpty();
+
+        var c3 = new FakeClientConnection("c3");
+        using var h3 = new MqttConnectionHandler(c3, sessions);
+        await h3.HandlePacketAsync(new ConnectPacket { ClientId = "c3" });
+        await h3.HandlePacketAsync(DisconnectPacket.Instance);
+        c3.CloseReason.Should().NotBeNullOrEmpty();
+
+        var c4 = new FakeClientConnection("c4");
+        using var h4 = new MqttConnectionHandler(c4, sessions);
+        await h4.HandlePacketAsync(new ConnectPacket { ClientId = "c4" });
+        await h4.HandlePacketAsync(new ConnAckPacket { ReturnCode = ConnectReturnCode.Accepted });
+        c4.CloseReason.Should().NotBeNullOrEmpty();
+
+        var c5 = new FakeClientConnection("c5");
+        using var h5 = new MqttConnectionHandler(c5, sessions);
+        await h5.HandlePacketAsync(new ConnectPacket { ClientId = "c5", ProtocolLevel = 3 });
+        c5.CloseReason.Should().NotBeNullOrEmpty();
+
+        var c6 = new FakeClientConnection("c6");
+        using var h6 = new MqttConnectionHandler(c6, sessions);
+        await h6.HandlePacketAsync(new ConnectPacket { ClientId = "", CleanSession = false });
+        c6.CloseReason.Should().NotBeNullOrEmpty();
+    }
+
+    [Fact]
+    public async Task HandshakeRejection_MarksHandlerClosedBeforeSendingConnAck()
+    {
+        var sessions = new SessionManager();
+
+        var c1 = new FakeClientConnection("bad-ver") { ThrowOnSend = true };
+        using var h1 = new MqttConnectionHandler(c1, sessions);
+        Func<Task> act1 = () => h1.HandlePacketAsync(new ConnectPacket { ClientId = "v1", ProtocolLevel = 3 }).AsTask();
+        await act1.Should().ThrowAsync<InvalidOperationException>();
+        h1.IsClosed.Should().BeTrue();
+
+        var c2 = new FakeClientConnection("rejected") { ThrowOnSend = true };
+        using var h2 = new MqttConnectionHandler(c2, sessions);
+        Func<Task> act2 = () => h2.HandlePacketAsync(new ConnectPacket { ClientId = "", CleanSession = false }).AsTask();
+        await act2.Should().ThrowAsync<InvalidOperationException>();
+        h2.IsClosed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task OnDisconnectedAsync_MarksHandlerClosed()
+    {
+        var sessions = new SessionManager();
+        var conn = new FakeClientConnection("disc");
+        using var handler = new MqttConnectionHandler(conn, sessions);
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "disc" });
+
+        await handler.OnDisconnectedAsync();
+
+        handler.IsClosed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Dispose_WhenOwningTrieAndRetainedStore_DisposesBoth()
+    {
+        var sessions = new SessionManager();
+        var conn1 = new FakeClientConnection("own1");
+        var h1 = new MqttConnectionHandler(conn1, sessions);
+        await h1.HandlePacketAsync(new ConnectPacket { ClientId = "own1" });
+        h1.Dispose();
+
+        Func<Task> useTrie = () => h1.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("a/b"), MqttQoS.AtMostOnce)]
+        }).AsTask();
+        await useTrie.Should().ThrowAsync<ObjectDisposedException>();
+
+        var conn2 = new FakeClientConnection("own2");
+        var h2 = new MqttConnectionHandler(conn2, sessions);
+        await h2.HandlePacketAsync(new ConnectPacket { ClientId = "own2" });
+        h2.Dispose();
+
+        Func<Task> useRetained = () => h2.HandlePacketAsync(
+            PublishPacket.CreateQoS0(TopicName.Parse("a/b"), "v"u8.ToArray(), retain: true)).AsTask();
+        await useRetained.Should().ThrowAsync<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task HandleSubscribe_ZeroLimitsDisabled_AndExactDepthAllowed_AndRejectedSkipsRetained()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        using var retained = new RetainedMessageStore();
+        retained.Set(TopicName.Parse("a/b/c/d"), "retained"u8.ToArray(), MqttQoS.AtMostOnce);
+
+        // Zero limits disable both checks
+        var unlimitedOpts = new NottMQ.Core.Configuration.BrokerOptions
+        {
+            MaxTopicFilterLevels = 0,
+            MaxSubscriptionsPerClient = 0
+        };
+        var conn1 = new FakeClientConnection("u1");
+        using var h1 = new MqttConnectionHandler(conn1, sessions, trie, unlimitedOpts, retained);
+        await h1.HandlePacketAsync(new ConnectPacket { ClientId = "u1" });
+        conn1.SentPackets.Clear();
+        await h1.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("a/b/c/d"), MqttQoS.AtMostOnce)]
+        });
+        conn1.SentPackets.OfType<SubAckPacket>().Single().ReturnCodes.Should().Equal(SubscribeReturnCode.SuccessQoS0);
+
+        // Exact depth boundary allowed, over-depth rejected and does not deliver retained message
+        var strictOpts = new NottMQ.Core.Configuration.BrokerOptions { MaxTopicFilterLevels = 3 };
+        var conn2 = new FakeClientConnection("u2");
+        using var h2 = new MqttConnectionHandler(conn2, sessions, trie, strictOpts, retained);
+        await h2.HandlePacketAsync(new ConnectPacket { ClientId = "u2" });
+        conn2.SentPackets.Clear();
+        await h2.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(2),
+            Subscriptions =
+            [
+                new TopicSubscription(TopicFilter.Parse("x/y/z"), MqttQoS.AtMostOnce),
+                new TopicSubscription(TopicFilter.Parse("a/b/c/d"), MqttQoS.AtMostOnce)
+            ]
+        });
+        conn2.SentPackets.OfType<SubAckPacket>().Single().ReturnCodes
+            .Should().Equal(SubscribeReturnCode.SuccessQoS0, SubscribeReturnCode.Failure);
+        conn2.SentPackets.OfType<PublishPacket>().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SessionTakeover_CleanSessionTrue_ImmediatelyRemovesEvictedSubscriptions()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+
+        var conn1 = new FakeClientConnection("old");
+        using var h1 = new MqttConnectionHandler(conn1, sessions, trie);
+        await h1.HandlePacketAsync(new ConnectPacket { ClientId = "dup", CleanSession = true });
+        await h1.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("evict/topic"), MqttQoS.AtMostOnce)]
+        });
+        trie.SubscriptionCount.Should().Be(1);
+
+        var conn2 = new FakeClientConnection("new");
+        using var h2 = new MqttConnectionHandler(conn2, sessions, trie);
+        await h2.HandlePacketAsync(new ConnectPacket { ClientId = "dup", CleanSession = true });
+
+        // Even before h1.OnDisconnectedAsync() runs, h1's subscriptions must already be removed.
+        trie.SubscriptionCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ResendDueQoS1_WhenClosedWithSessionStillSet_DoesNotSend()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var sessions = new SessionManager(timeProvider: clock);
+        using var trie = new TopicTrie();
+
+        var subConn = new FakeClientConnection("sub");
+        using var subHandler = new MqttConnectionHandler(subConn, sessions, trie);
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "sub" });
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("q1/t"), MqttQoS.AtLeastOnce)]
+        });
+
+        var pubConn = new FakeClientConnection("pub");
+        using var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub" });
+        await pubHandler.HandlePacketAsync(PublishPacket.CreateQoS1(TopicName.Parse("q1/t"), PacketId.Parse(1), "p"u8.ToArray()));
+        subConn.SentPackets.Clear();
+
+        // Close handler without calling OnDisconnectedAsync so Session is still non-null while _state == Closed
+        await subHandler.CloseAsync("closing");
+        subHandler.Session.Should().NotBeNull();
+
+        await subHandler.ResendDueQoS1Async(
+            clock.GetUtcNow().UtcDateTime.AddSeconds(30),
+            TimeSpan.FromSeconds(5),
+            maxRetries: 3);
+
+        subConn.SentPackets.Should().BeEmpty();
+    }
 }

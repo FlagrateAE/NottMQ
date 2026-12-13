@@ -58,6 +58,19 @@ public class PacketEqualityTests
         basePkt.GetHashCode().Should().Be(clone.GetHashCode());
         PublishPacket.CreateQoS0(TopicName.Parse("t/1")).GetHashCode()
             .Should().Be(PublishPacket.CreateQoS0(TopicName.Parse("t/1")).GetHashCode());
+
+        basePkt.GetHashCode().Should().NotBe(PublishPacket.CreateQoS1(TopicName.Parse("t/2"), PacketId.Parse(10), "hello"u8.ToArray(), true, true).GetHashCode());
+        basePkt.GetHashCode().Should().NotBe(PublishPacket.CreateQoS1(TopicName.Parse("t/1"), PacketId.Parse(11), "hello"u8.ToArray(), true, true).GetHashCode());
+        basePkt.GetHashCode().Should().NotBe(PublishPacket.CreateQoS0(TopicName.Parse("t/1"), "hello"u8.ToArray(), true).GetHashCode());
+        basePkt.GetHashCode().Should().NotBe(PublishPacket.CreateQoS1(TopicName.Parse("t/1"), PacketId.Parse(10), "hello"u8.ToArray(), false, true).GetHashCode());
+        basePkt.GetHashCode().Should().NotBe(PublishPacket.CreateQoS1(TopicName.Parse("t/1"), PacketId.Parse(10), "hello"u8.ToArray(), true, false).GetHashCode());
+        basePkt.GetHashCode().Should().NotBe(PublishPacket.CreateQoS1(TopicName.Parse("t/1"), PacketId.Parse(10), "world"u8.ToArray(), true, true).GetHashCode());
+        basePkt.GetHashCode().Should().NotBe(PublishPacket.CreateQoS1(TopicName.Parse("t/1"), PacketId.Parse(10), "h"u8.ToArray(), true, true).GetHashCode());
+
+        Action nullQoS0 = () => PublishPacket.CreateQoS0(null!);
+        nullQoS0.Should().Throw<ArgumentNullException>();
+        Action nullQoS1 = () => PublishPacket.CreateQoS1(null!, PacketId.Parse(1));
+        nullQoS1.Should().Throw<ArgumentNullException>();
     }
 
     [Fact]

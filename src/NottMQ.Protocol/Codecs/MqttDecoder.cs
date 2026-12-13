@@ -261,7 +261,7 @@ public static class MqttDecoder
             string username = ReadString(ref reader, "Username");
             ReadOnlyMemory<byte>? password = passwordFlag
                 ? ReadBinary(ref reader, "Password")
-                : null;
+                : (ReadOnlyMemory<byte>?)null;
 
             credentials = new MqttCredentials(username, password);
         }
