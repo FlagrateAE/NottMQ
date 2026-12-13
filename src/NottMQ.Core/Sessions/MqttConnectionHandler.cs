@@ -266,7 +266,12 @@ public sealed class MqttConnectionHandler
                 var effectiveQoS = (MqttQoS)Math.Min((byte)retained.QualityOfService, (byte)grantedQoS);
                 if (effectiveQoS == MqttQoS.AtLeastOnce)
                 {
-                    PublishPacket qos1Retained = session.TrackQoS1Publish(retained.Topic, retained.Payload, retain: true);
+                    if (!session.TryTrackQoS1Publish(retained.Topic, retained.Payload, out PublishPacket? qos1Retained, retain: true))
+                    {
+                        await CloseAsync("QoS 1 PacketId space exhausted", cancellationToken).ConfigureAwait(false);
+                        return;
+                    }
+
                     await _connection.SendAsync(qos1Retained, cancellationToken).ConfigureAwait(false);
                 }
                 else
@@ -360,8 +365,10 @@ public sealed class MqttConnectionHandler
                     {
                         if (effectiveQoS == MqttQoS.AtLeastOnce)
                         {
-                            PublishPacket qos1Outbound = targetSession.TrackQoS1Publish(topic, payload);
-                            await targetSession.Connection.SendAsync(qos1Outbound, CancellationToken.None).ConfigureAwait(false);
+                            if (targetSession.TryTrackQoS1Publish(topic, payload, out PublishPacket? qos1Outbound))
+                            {
+                                await targetSession.Connection.SendAsync(qos1Outbound, CancellationToken.None).ConfigureAwait(false);
+                            }
                         }
                         else
                         {

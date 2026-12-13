@@ -125,4 +125,63 @@ public class PersistentSessionStateTests
         state.MarkReconnected();
         state.DisconnectedAtUtc.Should().BeNull();
     }
+
+    [Fact]
+    public void CollectDueQoS1Retries_AndReconnectRedelivery_PreserveRetainFlag()
+    {
+        var clock = new FakeTimeProvider(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var state = new PersistentSessionState("client-1", cleanSession: false, clock);
+        TopicName topic = TopicName.Parse("sensors/temp");
+
+        PublishPacket retained = state.TrackQoS1Publish(topic, "22C"u8.ToArray(), retain: true);
+        PublishPacket regular = state.TrackQoS1Publish(topic, "23C"u8.ToArray(), retain: false);
+
+        clock.Advance(TimeSpan.FromSeconds(10));
+        IReadOnlyList<PublishPacket> retries = state.CollectDueQoS1Retries(
+            clock.GetUtcNow().UtcDateTime,
+            TimeSpan.FromSeconds(5),
+            maxRetries: 3);
+
+        retries.Should().HaveCount(2);
+        retries.Single(p => p.PacketId == retained.PacketId).Retain.Should().BeTrue();
+        retries.Single(p => p.PacketId == retained.PacketId).Duplicate.Should().BeTrue();
+        retries.Single(p => p.PacketId == regular.PacketId).Retain.Should().BeFalse();
+        retries.Single(p => p.PacketId == regular.PacketId).Duplicate.Should().BeTrue();
+
+        IReadOnlyList<PublishPacket> reconnectPackets = state.GetInflightPacketsForReconnect();
+        reconnectPackets.Should().HaveCount(2);
+        reconnectPackets.Single(p => p.PacketId == retained.PacketId).Retain.Should().BeTrue();
+        reconnectPackets.Single(p => p.PacketId == retained.PacketId).Duplicate.Should().BeTrue();
+        reconnectPackets.Single(p => p.PacketId == regular.PacketId).Retain.Should().BeFalse();
+        reconnectPackets.Single(p => p.PacketId == regular.PacketId).Duplicate.Should().BeTrue();
+    }
+
+    [Fact]
+    public void TryTrackQoS1Publish_AndDrainOffline_WhenPacketIdsExhausted_HandleGracefullyWithoutLosingQueue()
+    {
+        var state = new PersistentSessionState("client-1", cleanSession: false);
+        TopicName topic = TopicName.Parse("bulk/t");
+
+        for (int i = 0; i < ushort.MaxValue; i++)
+        {
+            state.TryTrackQoS1Publish(topic, ReadOnlyMemory<byte>.Empty, out _).Should().BeTrue();
+        }
+
+        state.TryTrackQoS1Publish(topic, "overflow"u8.ToArray(), out PublishPacket? overflow).Should().BeFalse();
+        overflow.Should().BeNull();
+
+        state.TryEnqueueOfflineQoS1(topic, "queued-1"u8.ToArray(), maxMessages: 10, maxBytes: 1024).Should().BeTrue();
+        state.TryEnqueueOfflineQoS1(topic, "queued-2"u8.ToArray(), maxMessages: 10, maxBytes: 1024).Should().BeTrue();
+
+        // Full inflight table: drain returns empty without dropping queued offline messages.
+        state.DrainOfflineQoS1ToInflight().Should().BeEmpty();
+        state.OfflineQueuedCount.Should().Be(2);
+
+        // Free one PacketId: drain moves exactly the oldest offline message and keeps the second.
+        state.AcknowledgePubAck(PacketId.Parse(1)).Should().BeTrue();
+        IReadOnlyList<PublishPacket> partial = state.DrainOfflineQoS1ToInflight();
+        partial.Should().ContainSingle();
+        Encoding.UTF8.GetString(partial[0].Payload.Span).Should().Be("queued-1");
+        state.OfflineQueuedCount.Should().Be(1);
+    }
 }

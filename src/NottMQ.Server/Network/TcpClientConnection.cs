@@ -152,6 +152,10 @@ public sealed class TcpClientConnection : IClientConnection
         {
             // Connection disposed during shutdown.
         }
+        catch (InvalidOperationException)
+        {
+            await _handler.CloseAsync("Invalid session state", CancellationToken.None).ConfigureAwait(false);
+        }
         finally
         {
             await _handler.CloseAsync("Connection terminated", CancellationToken.None).ConfigureAwait(false);

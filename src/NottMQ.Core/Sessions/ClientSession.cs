@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using NottMQ.Core.Abstractions;
 using NottMQ.Protocol.Packets;
 using NottMQ.Protocol.Primitives;
@@ -101,6 +102,16 @@ public sealed class ClientSession
         double timeoutSeconds = KeepAliveSeconds * multiplier;
         return (utcNow - LastActivityUtc).TotalSeconds > timeoutSeconds;
     }
+
+    /// <summary>
+    /// Attempts to allocate a non-zero PacketId, create a QoS 1 PUBLISH packet, and track it until acknowledged by PUBACK.
+    /// </summary>
+    public bool TryTrackQoS1Publish(
+        TopicName topic,
+        ReadOnlyMemory<byte> payload,
+        [NotNullWhen(true)] out PublishPacket? packet,
+        bool retain = false) =>
+        State.TryTrackQoS1Publish(topic, payload, out packet, retain);
 
     /// <summary>
     /// Allocates a non-zero PacketId, creates a QoS 1 PUBLISH packet, and tracks it until acknowledged by PUBACK.

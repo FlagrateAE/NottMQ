@@ -1319,4 +1319,32 @@ public class MqttConnectionHandlerTests
             await cleanup.OnDisconnectedAsync();
         }
     }
+
+    [Fact]
+    public async Task HandleSubscribe_RetainedQoS1_WhenPacketIdsExhausted_ClosesConnectionGracefully()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        using var retained = new RetainedMessageStore();
+        TopicName topic = TopicName.Parse("retained/full");
+        retained.Set(topic, "value"u8.ToArray(), MqttQoS.AtLeastOnce);
+
+        var conn = new FakeClientConnection("sub");
+        var handler = new MqttConnectionHandler(conn, sessions, trie, retainedStore: retained);
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "sub-full" });
+
+        for (int i = 0; i < ushort.MaxValue; i++)
+        {
+            handler.Session!.TryTrackQoS1Publish(topic, ReadOnlyMemory<byte>.Empty, out _).Should().BeTrue();
+        }
+
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("retained/full"), MqttQoS.AtLeastOnce)]
+        });
+
+        handler.IsClosed.Should().BeTrue();
+        conn.IsClosed.Should().BeTrue();
+    }
 }
