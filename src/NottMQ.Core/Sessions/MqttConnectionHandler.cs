@@ -9,7 +9,7 @@ namespace NottMQ.Core.Sessions;
 /// <summary>
 /// Handles the MQTT v3.1.1 connection lifecycle and control packets for a single client connection.
 /// </summary>
-public sealed class MqttConnectionHandler
+public sealed class MqttConnectionHandler : IDisposable
 {
     private enum ConnectionState
     {
@@ -23,7 +23,10 @@ public sealed class MqttConnectionHandler
     private readonly TopicTrie _topicTrie;
     private readonly BrokerOptions _options;
     private readonly RetainedMessageStore _retainedStore;
+    private readonly bool _ownsTopicTrie;
+    private readonly bool _ownsRetainedStore;
     private int _state = (int)ConnectionState.AwaitingConnect;
+    private int _disposed;
 
     public MqttConnectionHandler(
         IClientConnection connection,
@@ -37,9 +40,29 @@ public sealed class MqttConnectionHandler
 
         _connection = connection;
         _sessionManager = sessionManager;
+        _ownsTopicTrie = topicTrie is null;
         _topicTrie = topicTrie ?? new TopicTrie();
         _options = options ?? new BrokerOptions();
+        _ownsRetainedStore = retainedStore is null;
         _retainedStore = retainedStore ?? new RetainedMessageStore(_options);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
+
+        if (_ownsTopicTrie)
+        {
+            _topicTrie.Dispose();
+        }
+
+        if (_ownsRetainedStore)
+        {
+            _retainedStore.Dispose();
+        }
     }
 
     public ClientSession? Session { get; private set; }
@@ -160,7 +183,7 @@ public sealed class MqttConnectionHandler
         }
 
         SessionRegistrationResult registration = await _sessionManager
-            .TryRegisterSessionAsync(connect, _connection, cancellationToken, CloseAsync)
+            .TryRegisterSessionAsync(connect, _connection, cancellationToken, CloseAsync, HandleSessionTakeoverAsync)
             .ConfigureAwait(false);
 
         switch (registration)
@@ -266,7 +289,12 @@ public sealed class MqttConnectionHandler
                 var effectiveQoS = (MqttQoS)Math.Min((byte)retained.QualityOfService, (byte)grantedQoS);
                 if (effectiveQoS == MqttQoS.AtLeastOnce)
                 {
-                    PublishPacket qos1Retained = session.TrackQoS1Publish(retained.Topic, retained.Payload, retain: true);
+                    if (!session.TryTrackQoS1Publish(retained.Topic, retained.Payload, out PublishPacket? qos1Retained, retain: true))
+                    {
+                        await CloseAsync("QoS 1 PacketId space exhausted", cancellationToken).ConfigureAwait(false);
+                        return;
+                    }
+
                     await _connection.SendAsync(qos1Retained, cancellationToken).ConfigureAwait(false);
                 }
                 else
@@ -319,11 +347,30 @@ public sealed class MqttConnectionHandler
         }
     }
 
+    private async ValueTask HandleSessionTakeoverAsync(ClientSession evictedSession, MqttWill? will)
+    {
+        if (evictedSession.CleanSession)
+        {
+            _topicTrie.UnsubscribeAll(evictedSession.Id);
+        }
+
+        if (will is not null)
+        {
+            await PublishToSubscribersAsync(
+                will.Topic,
+                will.Message,
+                will.QoS,
+                will.Retain,
+                excludeSessionId: evictedSession.Id).ConfigureAwait(false);
+        }
+    }
+
     private async ValueTask PublishToSubscribersAsync(
         TopicName topic,
         ReadOnlyMemory<byte> payload,
         MqttQoS qualityOfService,
-        bool retain)
+        bool retain,
+        SessionId? excludeSessionId = null)
     {
         if (retain)
         {
@@ -344,11 +391,21 @@ public sealed class MqttConnectionHandler
 
             foreach (TopicMatch match in matches)
             {
+                if (excludeSessionId.HasValue && match.SessionId == excludeSessionId.Value)
+                {
+                    continue;
+                }
                 if (!_sessionManager.TryGetSessionOrOfflineState(
                         match.SessionId,
                         out ClientSession? targetSession,
-                        out PersistentSessionState? offlineState))
+                        out PersistentSessionState? offlineState,
+                        out bool isExpired))
                 {
+                    if (isExpired)
+                    {
+                        _topicTrie.UnsubscribeAll(match.SessionId);
+                    }
+
                     continue;
                 }
 
@@ -360,8 +417,10 @@ public sealed class MqttConnectionHandler
                     {
                         if (effectiveQoS == MqttQoS.AtLeastOnce)
                         {
-                            PublishPacket qos1Outbound = targetSession.TrackQoS1Publish(topic, payload);
-                            await targetSession.Connection.SendAsync(qos1Outbound, CancellationToken.None).ConfigureAwait(false);
+                            if (targetSession.TryTrackQoS1Publish(topic, payload, out PublishPacket? qos1Outbound))
+                            {
+                                await targetSession.Connection.SendAsync(qos1Outbound, CancellationToken.None).ConfigureAwait(false);
+                            }
                         }
                         else
                         {

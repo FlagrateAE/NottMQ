@@ -152,6 +152,10 @@ public sealed class TcpClientConnection : IClientConnection
         {
             // Connection disposed during shutdown.
         }
+        catch (InvalidOperationException)
+        {
+            await _handler.CloseAsync("Invalid session state", CancellationToken.None).ConfigureAwait(false);
+        }
         finally
         {
             await _handler.CloseAsync("Connection terminated", CancellationToken.None).ConfigureAwait(false);
@@ -182,6 +186,7 @@ public sealed class TcpClientConnection : IClientConnection
             }
 
             await _handler.OnDisconnectedAsync().ConfigureAwait(false);
+            _handler.Dispose();
             await _pipeReader.CompleteAsync().ConfigureAwait(false);
 
             await _writeLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
@@ -217,10 +222,16 @@ public sealed class TcpClientConnection : IClientConnection
         }
 
         int estimatedBytes = EstimatePacketBytes(packet);
-        if (packet is PublishPacket { QualityOfService: MqttQoS.AtMostOnce } &&
-            _options.MaxOutboundQueueBytes > 0 &&
+        if (_options.MaxOutboundQueueBytes > 0 &&
+            packet is PublishPacket publish &&
             Volatile.Read(ref _queuedOutboundBytes) + estimatedBytes > _options.MaxOutboundQueueBytes)
         {
+            if (publish.QualityOfService == MqttQoS.AtMostOnce || publish.Duplicate)
+            {
+                return ValueTask.CompletedTask;
+            }
+
+            _ = CloseOnOutboundOverflowAsync();
             return ValueTask.CompletedTask;
         }
 
@@ -259,7 +270,8 @@ public sealed class TcpClientConnection : IClientConnection
         }
 
         if (_outboundWriterTask is { IsCompleted: false } writerTask &&
-            !string.Equals(reason, "Write failed", StringComparison.Ordinal))
+            !string.Equals(reason, "Write failed", StringComparison.Ordinal) &&
+            !string.Equals(reason, "Outbound queue limit exceeded", StringComparison.Ordinal))
         {
             await Task.WhenAny(writerTask, Task.Delay(250, CancellationToken.None)).ConfigureAwait(false);
         }
@@ -273,6 +285,18 @@ public sealed class TcpClientConnection : IClientConnection
         }
 
         _tcpClient.Close();
+    }
+
+    private async Task CloseOnOutboundOverflowAsync()
+    {
+        try
+        {
+            await _handler.CloseAsync("Outbound queue limit exceeded", CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Best-effort close on outbound queue overflow.
+        }
     }
 
     private static int EstimatePacketBytes(MqttPacket packet) => packet switch

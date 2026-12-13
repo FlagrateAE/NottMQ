@@ -1319,4 +1319,92 @@ public class MqttConnectionHandlerTests
             await cleanup.OnDisconnectedAsync();
         }
     }
+
+    [Fact]
+    public async Task HandleSubscribe_RetainedQoS1_WhenPacketIdsExhausted_ClosesConnectionGracefully()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        using var retained = new RetainedMessageStore();
+        TopicName topic = TopicName.Parse("retained/full");
+        retained.Set(topic, "value"u8.ToArray(), MqttQoS.AtLeastOnce);
+
+        var conn = new FakeClientConnection("sub");
+        var handler = new MqttConnectionHandler(conn, sessions, trie, retainedStore: retained);
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "sub-full" });
+
+        for (int i = 0; i < ushort.MaxValue; i++)
+        {
+            handler.Session!.TryTrackQoS1Publish(topic, ReadOnlyMemory<byte>.Empty, out _).Should().BeTrue();
+        }
+
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("retained/full"), MqttQoS.AtLeastOnce)]
+        });
+
+        handler.IsClosed.Should().BeTrue();
+        conn.IsClosed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task HandlePublish_ExpiredOfflineSubscriber_PurgesOfflineSessionAndTrieSubscription()
+    {
+        var clock = new FakeTimeProvider(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var sessions = new SessionManager(clock, offlineSessionExpiry: TimeSpan.FromSeconds(10));
+        using var trie = new TopicTrie();
+
+        var subConn = new FakeClientConnection("sub");
+        var subHandler = new MqttConnectionHandler(subConn, sessions, trie);
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "expiring-sub", CleanSession = false });
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("alerts/temp"), MqttQoS.AtLeastOnce)]
+        });
+        await subHandler.OnDisconnectedAsync();
+
+        sessions.StoredSessionCount.Should().Be(1);
+        trie.SubscriptionCount.Should().Be(1);
+
+        clock.Advance(TimeSpan.FromSeconds(11));
+
+        var pubConn = new FakeClientConnection("pub");
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub-1" });
+        await pubHandler.HandlePacketAsync(PublishPacket.CreateQoS1(
+            TopicName.Parse("alerts/temp"),
+            PacketId.Parse(1),
+            "late-message"u8.ToArray()));
+
+        sessions.StoredSessionCount.Should().Be(0);
+        trie.SubscriptionCount.Should().Be(0);
+    }
+
+    [Fact]
+    public void Dispose_DisposesOnlyInternallyOwnedResources_AndLeavesCallerResourcesIntact()
+    {
+        var sessions = new SessionManager();
+        using var sharedTrie = new TopicTrie();
+        using var sharedRetained = new RetainedMessageStore();
+
+        var handlerWithShared = new MqttConnectionHandler(
+            new FakeClientConnection(),
+            sessions,
+            sharedTrie,
+            retainedStore: sharedRetained);
+        handlerWithShared.Dispose();
+        handlerWithShared.Dispose();
+
+        // Caller-provided instances must remain usable after handler disposal.
+        sharedTrie.Subscribe(SessionId.New("c1"), TopicFilter.Parse("a/b"), MqttQoS.AtMostOnce);
+        sharedTrie.SubscriptionCount.Should().Be(1);
+        sharedRetained.Set(TopicName.Parse("a/b"), "ok"u8.ToArray(), MqttQoS.AtMostOnce);
+        sharedRetained.Count.Should().Be(1);
+
+        var handlerWithOwned = new MqttConnectionHandler(new FakeClientConnection(), sessions);
+        handlerWithOwned.Dispose();
+        handlerWithOwned.Dispose();
+    }
 }

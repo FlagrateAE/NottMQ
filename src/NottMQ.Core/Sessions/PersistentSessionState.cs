@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using NottMQ.Protocol.Packets;
 using NottMQ.Protocol.Primitives;
 
@@ -90,9 +91,14 @@ public sealed class PersistentSessionState
     }
 
     /// <summary>
-    /// Allocates a non-zero PacketId, creates a QoS 1 PUBLISH packet, and tracks it until acknowledged by PUBACK.
+    /// Attempts to allocate a non-zero PacketId, create a QoS 1 PUBLISH packet, and track it until acknowledged by PUBACK.
+    /// Returns <see langword="false"/> if all 65,535 PacketId values are currently in-flight.
     /// </summary>
-    public PublishPacket TrackQoS1Publish(TopicName topic, ReadOnlyMemory<byte> payload, bool retain = false)
+    public bool TryTrackQoS1Publish(
+        TopicName topic,
+        ReadOnlyMemory<byte> payload,
+        [NotNullWhen(true)] out PublishPacket? packet,
+        bool retain = false)
     {
         ArgumentNullException.ThrowIfNull(topic);
 
@@ -102,16 +108,31 @@ public sealed class PersistentSessionState
             uint next = (uint)Interlocked.Increment(ref _nextPacketId);
             ushort rawId = (ushort)((next - 1) % ushort.MaxValue + 1);
             PacketId packetId = PacketId.Parse(rawId);
-            var packet = PublishPacket.CreateQoS1(topic, packetId, payload, duplicate: false, retain: retain);
-            var entry = new InflightQoS1Message(packet, now, RetryCount: 0);
+            var candidate = PublishPacket.CreateQoS1(topic, packetId, payload, duplicate: false, retain: retain);
+            var entry = new InflightQoS1Message(candidate, now, RetryCount: 0);
 
             if (_inflightQoS1.TryAdd(rawId, entry))
             {
-                return packet;
+                packet = candidate;
+                return true;
             }
         }
 
-        throw new InvalidOperationException("No available PacketId values for QoS 1 inflight tracking.");
+        packet = null;
+        return false;
+    }
+
+    /// <summary>
+    /// Allocates a non-zero PacketId, creates a QoS 1 PUBLISH packet, and tracks it until acknowledged by PUBACK.
+    /// </summary>
+    public PublishPacket TrackQoS1Publish(TopicName topic, ReadOnlyMemory<byte> payload, bool retain = false)
+    {
+        if (!TryTrackQoS1Publish(topic, payload, out PublishPacket? packet, retain))
+        {
+            throw new InvalidOperationException("No available PacketId values for QoS 1 inflight tracking.");
+        }
+
+        return packet;
     }
 
     public bool AcknowledgePubAck(PacketId packetId) =>
@@ -156,7 +177,7 @@ public sealed class PersistentSessionState
                     entry.Packet.PacketId!.Value,
                     entry.Packet.Payload,
                     duplicate: true,
-                    retain: false));
+                    retain: entry.Packet.Retain));
             }
         }
 
@@ -192,7 +213,7 @@ public sealed class PersistentSessionState
                     entry.Packet.PacketId!.Value,
                     entry.Packet.Payload,
                     duplicate: true,
-                    retain: false)));
+                    retain: entry.Packet.Retain)));
             }
         }
 
@@ -239,12 +260,12 @@ public sealed class PersistentSessionState
     }
 
     /// <summary>
-    /// Drains all offline-queued QoS 1 messages in FIFO order, allocating PacketIds and moving them
-    /// into in-flight tracking (<c>DUP = 0</c>).
+    /// Drains offline-queued QoS 1 messages in FIFO order, allocating PacketIds and moving them
+    /// into in-flight tracking (<c>DUP = 0</c>). Stops without losing remaining queued messages
+    /// if all 65,535 PacketIds are currently in-flight.
     /// </summary>
     public IReadOnlyList<PublishPacket> DrainOfflineQoS1ToInflight()
     {
-        OfflineQueuedMessage[] drained;
         lock (_offlineLock)
         {
             if (_offlineQueue.Count == 0)
@@ -252,17 +273,21 @@ public sealed class PersistentSessionState
                 return [];
             }
 
-            drained = _offlineQueue.ToArray();
-            _offlineQueue.Clear();
-            _offlineQueuedBytes = 0;
-        }
+            var result = new List<PublishPacket>(_offlineQueue.Count);
+            while (_offlineQueue.Count > 0)
+            {
+                OfflineQueuedMessage next = _offlineQueue.Peek();
+                if (!TryTrackQoS1Publish(next.Topic, next.Payload, out PublishPacket? packet))
+                {
+                    break;
+                }
 
-        var result = new PublishPacket[drained.Length];
-        for (int i = 0; i < drained.Length; i++)
-        {
-            result[i] = TrackQoS1Publish(drained[i].Topic, drained[i].Payload);
-        }
+                _offlineQueue.Dequeue();
+                _offlineQueuedBytes -= next.Payload.Length;
+                result.Add(packet);
+            }
 
-        return result;
+            return result;
+        }
     }
 }

@@ -245,4 +245,59 @@ public class SessionManagerTests
         second.SessionPresent.Should().BeTrue();
         second.Session.Will.Should().BeNull();
     }
+
+    [Fact]
+    public async Task TryGetSessionOrOfflineState_ExpiredOfflineSession_ReturnsFalseAndEvictsState()
+    {
+        var clock = new FakeTimeProvider(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var manager = new SessionManager(clock, offlineSessionExpiry: TimeSpan.FromSeconds(10));
+
+        var accepted = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "expiring-sub", CleanSession = false },
+            new FakeClientConnection("c1"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+        manager.DetachOrRemoveSession(accepted.Session).Should().BeTrue();
+        manager.StoredSessionCount.Should().Be(1);
+
+        clock.Advance(TimeSpan.FromSeconds(11));
+
+        bool found = manager.TryGetSessionOrOfflineState(
+            accepted.Session.Id,
+            out ClientSession? online,
+            out PersistentSessionState? offline,
+            out bool isExpired);
+
+        found.Should().BeFalse();
+        isExpired.Should().BeTrue();
+        online.Should().BeNull();
+        offline.Should().BeNull();
+        manager.StoredSessionCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task PurgeExpiredOfflineSessions_RemovesOnlyExpiredSessionsAndReturnsTheirIds()
+    {
+        var clock = new FakeTimeProvider(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var manager = new SessionManager(clock, offlineSessionExpiry: TimeSpan.FromSeconds(10));
+
+        var oldSession = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "old-client", CleanSession = false },
+            new FakeClientConnection("c1"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+        manager.DetachOrRemoveSession(oldSession.Session).Should().BeTrue();
+
+        clock.Advance(TimeSpan.FromSeconds(6));
+
+        var freshSession = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "fresh-client", CleanSession = false },
+            new FakeClientConnection("c2"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+        manager.DetachOrRemoveSession(freshSession.Session).Should().BeTrue();
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+
+        IReadOnlyList<SessionId> purged = manager.PurgeExpiredOfflineSessions();
+
+        purged.Should().Equal(oldSession.Session.Id);
+        manager.StoredSessionCount.Should().Be(1);
+        manager.TryGetOfflineState("old-client", out _).Should().BeFalse();
+        manager.TryGetOfflineState("fresh-client", out _).Should().BeTrue();
+    }
 }

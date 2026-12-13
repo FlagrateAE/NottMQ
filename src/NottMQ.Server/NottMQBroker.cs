@@ -20,6 +20,7 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
     private TcpListener? _listener;
     private CancellationTokenSource? _shutdownCts;
     private Task? _acceptLoopTask;
+    private Task? _offlineExpirySweepTask;
     private int _started;
     private int _stopped;
 
@@ -41,6 +42,11 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
 
         _acceptLoopTask = AcceptLoopAsync(_shutdownCts.Token);
+        if (_options.OfflineSessionExpiry > TimeSpan.Zero)
+        {
+            _offlineExpirySweepTask = RunOfflineSessionExpirySweepAsync(_shutdownCts.Token);
+        }
+
         return Task.CompletedTask;
     }
 
@@ -63,6 +69,17 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
             try
             {
                 await _acceptLoopTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        if (_offlineExpirySweepTask is not null)
+        {
+            try
+            {
+                await _offlineExpirySweepTask.ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -136,6 +153,28 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
+        }
+    }
+
+    private async Task RunOfflineSessionExpirySweepAsync(CancellationToken cancellationToken)
+    {
+        TimeSpan interval = TimeSpan.FromMilliseconds(
+            Math.Clamp(_options.OfflineSessionExpiry.TotalMilliseconds / 2.0, 50, 30_000));
+
+        using var timer = new PeriodicTimer(interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                IReadOnlyList<SessionId> expired = SessionManager.PurgeExpiredOfflineSessions();
+                foreach (SessionId id in expired)
+                {
+                    TopicTrie.UnsubscribeAll(id);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 
