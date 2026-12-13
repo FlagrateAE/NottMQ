@@ -22,13 +22,15 @@ public sealed class MqttConnectionHandler
     private readonly SessionManager _sessionManager;
     private readonly TopicTrie _topicTrie;
     private readonly BrokerOptions _options;
+    private readonly RetainedMessageStore _retainedStore;
     private int _state = (int)ConnectionState.AwaitingConnect;
 
     public MqttConnectionHandler(
         IClientConnection connection,
         SessionManager sessionManager,
         TopicTrie? topicTrie = null,
-        BrokerOptions? options = null)
+        BrokerOptions? options = null,
+        RetainedMessageStore? retainedStore = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(sessionManager);
@@ -37,6 +39,7 @@ public sealed class MqttConnectionHandler
         _sessionManager = sessionManager;
         _topicTrie = topicTrie ?? new TopicTrie();
         _options = options ?? new BrokerOptions();
+        _retainedStore = retainedStore ?? new RetainedMessageStore(_options);
     }
 
     public ClientSession? Session { get; private set; }
@@ -240,6 +243,35 @@ public sealed class MqttConnectionHandler
                 ReturnCodes = returnCodes
             },
             cancellationToken).ConfigureAwait(false);
+
+        for (int i = 0; i < subscribe.Subscriptions.Count; i++)
+        {
+            if (returnCodes[i] == SubscribeReturnCode.Failure)
+            {
+                continue;
+            }
+
+            MqttQoS grantedQoS = returnCodes[i] == SubscribeReturnCode.SuccessQoS0
+                ? MqttQoS.AtMostOnce
+                : MqttQoS.AtLeastOnce;
+
+            IReadOnlyList<RetainedMessage> retainedMatches = _retainedStore.Match(subscribe.Subscriptions[i].TopicFilter);
+            foreach (RetainedMessage retained in retainedMatches)
+            {
+                // [MQTT-3.3.1-6], [MQTT-3.3.1-8], [MQTT-3.8.4-3] Retained delivery after SUBACK with RETAIN = 1.
+                var effectiveQoS = (MqttQoS)Math.Min((byte)retained.QualityOfService, (byte)grantedQoS);
+                if (effectiveQoS == MqttQoS.AtLeastOnce)
+                {
+                    PublishPacket qos1Retained = session.TrackQoS1Publish(retained.Topic, retained.Payload, retain: true);
+                    await _connection.SendAsync(qos1Retained, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    PublishPacket qos0Retained = PublishPacket.CreateQoS0(retained.Topic, retained.Payload, retain: true);
+                    await _connection.SendAsync(qos0Retained, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
     }
 
     private async ValueTask HandleUnsubscribeAsync(
@@ -266,6 +298,18 @@ public sealed class MqttConnectionHandler
             await CloseAsync("QoS 2 PUBLISH is not supported", cancellationToken)
                 .ConfigureAwait(false);
             return;
+        }
+
+        if (publish.Retain)
+        {
+            if (publish.Payload.Length == 0)
+            {
+                _retainedStore.Clear(publish.Topic);
+            }
+            else
+            {
+                _retainedStore.Set(publish.Topic, publish.Payload, publish.QualityOfService);
+            }
         }
 
         IReadOnlyList<TopicMatch> matches = _topicTrie.Match(publish.Topic);
@@ -296,7 +340,7 @@ public sealed class MqttConnectionHandler
                         }
                         else
                         {
-                            // [MQTT-3.3.1-9] Retained messages are not stored; forwarded PUBLISH has RETAIN = 0.
+                            // [MQTT-3.3.1-9] Forwarded PUBLISH to existing subscribers always has RETAIN = 0.
                             qos0Outbound ??= PublishPacket.CreateQoS0(publish.Topic, publish.Payload, retain: false);
                             await targetSession.Connection.SendAsync(qos0Outbound, CancellationToken.None).ConfigureAwait(false);
                         }

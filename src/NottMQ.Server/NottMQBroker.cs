@@ -26,6 +26,7 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
     public int Port { get; private set; }
     public SessionManager SessionManager { get; } = new(offlineSessionExpiry: (options ?? new BrokerOptions()).OfflineSessionExpiry);
     public TopicTrie TopicTrie { get; } = new();
+    public RetainedMessageStore RetainedMessageStore { get; } = new(options ?? new BrokerOptions());
 
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -77,6 +78,7 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
         _shutdownCts?.Dispose();
         _shutdownCts = null;
         TopicTrie.Dispose();
+        RetainedMessageStore.Dispose();
     }
 
     public async ValueTask DisposeAsync()
@@ -120,7 +122,7 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
             }
 
             tcpClient.NoDelay = true;
-            var connection = new TcpClientConnection(tcpClient, SessionManager, TopicTrie, _options);
+            var connection = new TcpClientConnection(tcpClient, SessionManager, TopicTrie, _options, RetainedMessageStore);
             var connectionTask = connection.RunAsync(cancellationToken);
             _activeConnections[connection.ConnectionId] = connectionTask;
 

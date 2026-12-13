@@ -92,7 +92,7 @@ public sealed class PersistentSessionState
     /// <summary>
     /// Allocates a non-zero PacketId, creates a QoS 1 PUBLISH packet, and tracks it until acknowledged by PUBACK.
     /// </summary>
-    public PublishPacket TrackQoS1Publish(TopicName topic, ReadOnlyMemory<byte> payload)
+    public PublishPacket TrackQoS1Publish(TopicName topic, ReadOnlyMemory<byte> payload, bool retain = false)
     {
         ArgumentNullException.ThrowIfNull(topic);
 
@@ -102,7 +102,7 @@ public sealed class PersistentSessionState
             uint next = (uint)Interlocked.Increment(ref _nextPacketId);
             ushort rawId = (ushort)((next - 1) % ushort.MaxValue + 1);
             PacketId packetId = PacketId.Parse(rawId);
-            var packet = PublishPacket.CreateQoS1(topic, packetId, payload, duplicate: false, retain: false);
+            var packet = PublishPacket.CreateQoS1(topic, packetId, payload, duplicate: false, retain: retain);
             var entry = new InflightQoS1Message(packet, now, RetryCount: 0);
 
             if (_inflightQoS1.TryAdd(rawId, entry))
