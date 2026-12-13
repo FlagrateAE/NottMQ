@@ -139,7 +139,7 @@ public class ClientSessionTests
         var session = new ClientSession("c-props", cleanSession: false, keepAliveSeconds: 30, new FakeClientConnection(), connectedAtUtc: connectedAt);
 
         session.CleanSession.Should().BeFalse();
-        session.ConnectedAtUtc.Should().Be(connectedAt);
+        session.LastActivityUtc.Should().Be(connectedAt);
 
         var options = new NottMQ.Core.Configuration.BrokerOptions();
         options.Host.Should().Be(System.Net.IPAddress.Any);

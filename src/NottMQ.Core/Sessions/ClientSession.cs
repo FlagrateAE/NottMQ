@@ -46,25 +46,22 @@ public sealed class ClientSession
         }
         else
         {
-            State = new PersistentSessionState(clientId, cleanSession, _timeProvider, now);
+            State = new PersistentSessionState(clientId, cleanSession, _timeProvider);
         }
 
         ClientId = clientId;
         CleanSession = cleanSession;
         KeepAliveSeconds = keepAliveSeconds;
         Connection = connection;
-        ConnectedAtUtc = now;
         _lastActivityTicks = now.Ticks;
         _will = will;
     }
 
     public PersistentSessionState State { get; }
     public SessionId Id => State.Id;
-    public Guid ConnectionInstanceId { get; } = Guid.NewGuid();
     public string ClientId { get; }
     public bool CleanSession { get; }
     public ushort KeepAliveSeconds { get; }
-    public DateTime ConnectedAtUtc { get; }
     public DateTime LastActivityUtc => new(Volatile.Read(ref _lastActivityTicks), DateTimeKind.Utc);
     public bool IsCleanDisconnect => Volatile.Read(ref _isCleanDisconnect) == 1;
     public MqttWill? Will => Volatile.Read(ref _will);

@@ -166,7 +166,7 @@ public static class MqttPacketGenerators
                   select new UnsubscribePacket
                   {
                       PacketId = packetId,
-                      Topics = topics.Select(TopicFilter.Parse).ToList()
+                      Filters = topics.Select(TopicFilter.Parse).ToList()
                   };
 
         return Arb.From(gen);

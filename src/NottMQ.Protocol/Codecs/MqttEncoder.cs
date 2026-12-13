@@ -249,9 +249,10 @@ public static class MqttEncoder
         WritePacket(PacketType.SubAck, 0x00, bodyWriter.WrittenSpan, writer);
     }
 
+    // Client-side encoder (used for test and client harness support).
     public static void EncodeUnsubscribe(UnsubscribePacket packet, IBufferWriter<byte> writer)
     {
-        if (packet.Topics == null || packet.Topics.Count == 0)
+        if (packet.Filters == null || packet.Filters.Count == 0)
         {
             throw new MqttProtocolException("[MQTT-3.10.3-2] The payload of an UNSUBSCRIBE packet MUST contain at least one Topic Filter.");
         }
@@ -260,9 +261,9 @@ public static class MqttEncoder
         var bodyWriter = GetOrCreateBodyWriter();
         MqttPrimitives.WriteUInt16(bodyWriter, packet.PacketId.Value);
 
-        foreach (var topic in packet.Topics)
+        foreach (var filter in packet.Filters)
         {
-            MqttPrimitives.WriteString(bodyWriter, topic.Value);
+            MqttPrimitives.WriteString(bodyWriter, filter.Value);
         }
 
         // [MQTT-3.10.1-1] Reserved flags MUST be 0010 (0x02)

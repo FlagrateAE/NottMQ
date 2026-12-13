@@ -31,21 +31,18 @@ public sealed class PersistentSessionState
     public PersistentSessionState(
         string clientId,
         bool cleanSession,
-        TimeProvider? timeProvider = null,
-        DateTime? createdAtUtc = null)
+        TimeProvider? timeProvider = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(clientId);
 
         _timeProvider = timeProvider ?? TimeProvider.System;
         Id = SessionId.New(clientId);
         CleanSession = cleanSession;
-        CreatedAtUtc = createdAtUtc ?? _timeProvider.GetUtcNow().UtcDateTime;
     }
 
     public SessionId Id { get; }
     public string ClientId => Id.ClientId;
     public bool CleanSession { get; }
-    public DateTime CreatedAtUtc { get; }
 
     public DateTime? DisconnectedAtUtc
     {

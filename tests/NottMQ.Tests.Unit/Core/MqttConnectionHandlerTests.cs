@@ -461,7 +461,7 @@ public class MqttConnectionHandlerTests
         await handler.HandlePacketAsync(new UnsubscribePacket
         {
             PacketId = PacketId.Parse(2),
-            Topics = [TopicFilter.Parse("sensors/temp")]
+            Filters = [TopicFilter.Parse("sensors/temp")]
         });
 
         trie.SubscriptionCount.Should().Be(1);
@@ -486,7 +486,7 @@ public class MqttConnectionHandlerTests
         await handler.HandlePacketAsync(new UnsubscribePacket
         {
             PacketId = PacketId.Parse(99),
-            Topics = [TopicFilter.Parse("not/subscribed")]
+            Filters = [TopicFilter.Parse("not/subscribed")]
         });
 
         trie.SubscriptionCount.Should().Be(0);
@@ -1083,7 +1083,7 @@ public class MqttConnectionHandlerTests
         await handler.HandlePacketAsync(new UnsubscribePacket
         {
             PacketId = PacketId.Parse(2),
-            Topics = [TopicFilter.Parse("a/1"), TopicFilter.Parse("a/2")]
+            Filters = [TopicFilter.Parse("a/1"), TopicFilter.Parse("a/2")]
         });
 
         trie.SubscriptionCount.Should().Be(0);

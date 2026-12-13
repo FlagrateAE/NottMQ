@@ -12,7 +12,7 @@ public class PacketEqualityTests
     {
         var will = new MqttWill(TopicName.Parse("a/b"), "msg"u8.ToArray(), MqttQoS.AtLeastOnce, Retain: true);
         will.Equals(will).Should().BeTrue();
-        will.Equals((MqttWill?)null).Should().BeFalse();
+        will.Equals(null as MqttWill).Should().BeFalse();
         will.Equals(will with { Topic = TopicName.Parse("a/c") }).Should().BeFalse();
         will.Equals(will with { QoS = MqttQoS.AtMostOnce }).Should().BeFalse();
         will.Equals(will with { Retain = false }).Should().BeFalse();
@@ -24,7 +24,7 @@ public class PacketEqualityTests
 
         var creds = new MqttCredentials("user", "pass"u8.ToArray());
         creds.Equals(creds).Should().BeTrue();
-        creds.Equals((MqttCredentials?)null).Should().BeFalse();
+        creds.Equals(null as MqttCredentials).Should().BeFalse();
         creds.Equals(creds with { Username = "other" }).Should().BeFalse();
         creds.Equals(creds with { Password = null }).Should().BeFalse();
         creds.Equals(creds with { Password = "diff"u8.ToArray() }).Should().BeFalse();
@@ -45,7 +45,7 @@ public class PacketEqualityTests
             retain: true);
 
         basePkt.Equals(basePkt).Should().BeTrue();
-        basePkt.Equals((PublishPacket?)null).Should().BeFalse();
+        basePkt.Equals(null as PublishPacket).Should().BeFalse();
         basePkt.Equals(PublishPacket.CreateQoS1(TopicName.Parse("t/2"), PacketId.Parse(10), "hello"u8.ToArray(), true, true)).Should().BeFalse();
         basePkt.Equals(PublishPacket.CreateQoS1(TopicName.Parse("t/1"), PacketId.Parse(11), "hello"u8.ToArray(), true, true)).Should().BeFalse();
         basePkt.Equals(PublishPacket.CreateQoS0(TopicName.Parse("t/1"), "hello"u8.ToArray(), true)).Should().BeFalse();
@@ -56,7 +56,8 @@ public class PacketEqualityTests
         var clone = PublishPacket.CreateQoS1(TopicName.Parse("t/1"), PacketId.Parse(10), "hello"u8.ToArray(), true, true);
         basePkt.Equals(clone).Should().BeTrue();
         basePkt.GetHashCode().Should().Be(clone.GetHashCode());
-        PublishPacket.CreateQoS0(TopicName.Parse("t/1")).GetHashCode();
+        PublishPacket.CreateQoS0(TopicName.Parse("t/1")).GetHashCode()
+            .Should().Be(PublishPacket.CreateQoS0(TopicName.Parse("t/1")).GetHashCode());
     }
 
     [Fact]
@@ -68,7 +69,7 @@ public class PacketEqualityTests
             Subscriptions = [new TopicSubscription(TopicFilter.Parse("a/b"), MqttQoS.AtLeastOnce)]
         };
         sub.Equals(sub).Should().BeTrue();
-        sub.Equals((SubscribePacket?)null).Should().BeFalse();
+        sub.Equals(null as SubscribePacket).Should().BeFalse();
         sub.Equals(sub with { PacketId = PacketId.Parse(2) }).Should().BeFalse();
         sub.Equals(sub with { Subscriptions = [new TopicSubscription(TopicFilter.Parse("a/c"), MqttQoS.AtLeastOnce)] }).Should().BeFalse();
         sub.GetHashCode().Should().Be((sub with { }).GetHashCode());
@@ -79,7 +80,7 @@ public class PacketEqualityTests
             ReturnCodes = [SubscribeReturnCode.SuccessQoS1]
         };
         subAck.Equals(subAck).Should().BeTrue();
-        subAck.Equals((SubAckPacket?)null).Should().BeFalse();
+        subAck.Equals(null as SubAckPacket).Should().BeFalse();
         subAck.Equals(subAck with { PacketId = PacketId.Parse(2) }).Should().BeFalse();
         subAck.Equals(subAck with { ReturnCodes = [SubscribeReturnCode.Failure] }).Should().BeFalse();
         subAck.GetHashCode().Should().Be((subAck with { }).GetHashCode());
@@ -87,12 +88,12 @@ public class PacketEqualityTests
         var unsub = new UnsubscribePacket
         {
             PacketId = PacketId.Parse(1),
-            Topics = [TopicFilter.Parse("a/b")]
+            Filters = [TopicFilter.Parse("a/b")]
         };
         unsub.Equals(unsub).Should().BeTrue();
-        unsub.Equals((UnsubscribePacket?)null).Should().BeFalse();
+        unsub.Equals(null as UnsubscribePacket).Should().BeFalse();
         unsub.Equals(unsub with { PacketId = PacketId.Parse(2) }).Should().BeFalse();
-        unsub.Equals(unsub with { Topics = [TopicFilter.Parse("a/c")] }).Should().BeFalse();
+        unsub.Equals(unsub with { Filters = [TopicFilter.Parse("a/c")] }).Should().BeFalse();
         unsub.GetHashCode().Should().Be((unsub with { }).GetHashCode());
     }
 
@@ -102,7 +103,7 @@ public class PacketEqualityTests
         new ConnectPacket { ClientId = "c1" }.PacketType.Should().Be(PacketType.Connect);
         new PubAckPacket { PacketId = PacketId.Parse(1) }.PacketType.Should().Be(PacketType.PubAck);
         new SubscribePacket { PacketId = PacketId.Parse(1), Subscriptions = [] }.PacketType.Should().Be(PacketType.Subscribe);
-        new UnsubscribePacket { PacketId = PacketId.Parse(1), Topics = [] }.PacketType.Should().Be(PacketType.Unsubscribe);
+        new UnsubscribePacket { PacketId = PacketId.Parse(1), Filters = [] }.PacketType.Should().Be(PacketType.Unsubscribe);
         PingReqPacket.Instance.PacketType.Should().Be(PacketType.PingReq);
         DisconnectPacket.Instance.PacketType.Should().Be(PacketType.Disconnect);
     }

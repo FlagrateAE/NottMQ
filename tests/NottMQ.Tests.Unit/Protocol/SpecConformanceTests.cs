@@ -281,7 +281,7 @@ public class SpecConformanceTests
             new UnsubscribePacket
             {
                 PacketId = default,
-                Topics = [TopicFilter.Parse("a/b")]
+                Filters = [TopicFilter.Parse("a/b")]
             }
         },
         {

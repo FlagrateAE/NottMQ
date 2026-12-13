@@ -42,7 +42,7 @@ public static class MqttPrimitives
     /// <summary>
     /// Writes a UTF-8 encoded string prefixed with a two-byte Big-Endian length (OASIS section 1.5.3).
     /// </summary>
-    public static int WriteString(IBufferWriter<byte> writer, string value)
+    public static void WriteString(IBufferWriter<byte> writer, string value)
     {
         ArgumentNullException.ThrowIfNull(value);
 
@@ -71,8 +71,6 @@ public static class MqttPrimitives
         Span<byte> span = writer.GetSpan(byteCount);
         int written = Utf8Encoding.GetBytes(value, span);
         writer.Advance(written);
-
-        return 2 + written;
     }
 
     /// <summary>

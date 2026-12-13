@@ -146,7 +146,7 @@ public class PacketEncoderDecoderTests
         var original = new UnsubscribePacket
         {
             PacketId = PacketId.Parse(55),
-            Topics = new List<TopicFilter> { TopicFilter.Parse("sensor/temp"), TopicFilter.Parse("sensor/humidity") }
+            Filters = new List<TopicFilter> { TopicFilter.Parse("sensor/temp"), TopicFilter.Parse("sensor/humidity") }
         };
 
         var decoded = Roundtrip(original);
@@ -252,7 +252,7 @@ public class PacketEncoderDecoderTests
         Action emptyUnsub = () => MqttEncoder.Encode(new UnsubscribePacket
         {
             PacketId = PacketId.Parse(1),
-            Topics = []
+            Filters = []
         }, writer);
         emptyUnsub.Should().Throw<NottMQ.Protocol.Exceptions.MqttProtocolException>();
     }

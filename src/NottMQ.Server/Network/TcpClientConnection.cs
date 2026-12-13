@@ -117,7 +117,7 @@ public sealed class TcpClientConnection : IClientConnection
                         }
                     }
 
-                    if (_handler.IsClosed || Volatile.Read(ref _closed) == 1)
+                    if (_handler.IsClosed)
                     {
                         examined = consumed;
                         break;
@@ -126,7 +126,7 @@ public sealed class TcpClientConnection : IClientConnection
 
                 _pipeReader.AdvanceTo(consumed, examined);
 
-                if (result.IsCompleted || _handler.IsClosed || Volatile.Read(ref _closed) == 1)
+                if (result.IsCompleted || _handler.IsClosed)
                 {
                     break;
                 }

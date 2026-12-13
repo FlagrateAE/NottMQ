@@ -10,22 +10,23 @@ public sealed record UnsubscribePacket : MqttPacket
     public override PacketType PacketType => PacketType.Unsubscribe;
 
     public required PacketId PacketId { get; init; }
-    public IReadOnlyList<TopicFilter> Topics { get; init; } = Array.Empty<TopicFilter>();
+    public IReadOnlyList<TopicFilter> Filters { get; init; } = Array.Empty<TopicFilter>();
 
+    // Custom value equality for test assertions and round-trip checks.
     public bool Equals(UnsubscribePacket? other)
     {
         if (ReferenceEquals(null, other)) return false;
         if (ReferenceEquals(this, other)) return true;
 
         return PacketId == other.PacketId &&
-               Topics.SequenceEqual(other.Topics);
+               Filters.SequenceEqual(other.Filters);
     }
 
     public override int GetHashCode()
     {
         var hash = new HashCode();
         hash.Add(PacketId);
-        hash.Add(Topics.Count);
+        hash.Add(Filters.Count);
         return hash.ToHashCode();
     }
 }

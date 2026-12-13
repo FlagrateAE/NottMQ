@@ -93,18 +93,4 @@ public class RemainingLengthTests
         bytesConsumed.Should().Be(0);
         reader.Remaining.Should().Be(incompleteBytes.Length);
     }
-
-    [Theory]
-    [InlineData(0, 1)]
-    [InlineData(127, 1)]
-    [InlineData(128, 2)]
-    [InlineData(16_383, 2)]
-    [InlineData(16_384, 3)]
-    [InlineData(2_097_151, 3)]
-    [InlineData(2_097_152, 4)]
-    [InlineData(268_435_455, 4)]
-    public void GetEncodedByteCount_MatchesExpected(int length, int expectedCount)
-    {
-        MqttRemainingLength.GetEncodedByteCount(length).Should().Be(expectedCount);
-    }
 }

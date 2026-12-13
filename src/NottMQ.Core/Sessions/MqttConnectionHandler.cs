@@ -311,7 +311,7 @@ public sealed class MqttConnectionHandler : IDisposable
         UnsubscribePacket unsubscribe,
         CancellationToken cancellationToken)
     {
-        foreach (TopicFilter filter in unsubscribe.Topics)
+        foreach (TopicFilter filter in unsubscribe.Filters)
         {
             _topicTrie.Unsubscribe(session.Id, filter);
         }

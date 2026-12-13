@@ -13,22 +13,6 @@ public static class MqttRemainingLength
     public const int MaxEncodedBytes = 4;
 
     /// <summary>
-    /// Calculates the number of bytes required to encode the given length (1 to 4 bytes).
-    /// </summary>
-    public static int GetEncodedByteCount(int length)
-    {
-        if (length < 0 || length > MaxLength)
-        {
-            throw new ArgumentOutOfRangeException(nameof(length), length, $"Remaining Length must be between 0 and {MaxLength}.");
-        }
-
-        if (length <= 127) return 1;
-        if (length <= 16_383) return 2;
-        if (length <= 2_097_151) return 3;
-        return 4;
-    }
-
-    /// <summary>
     /// Encodes a remaining length value into the destination buffer writer.
     /// </summary>
     public static int Write(IBufferWriter<byte> writer, int length)
@@ -64,7 +48,6 @@ public static class MqttRemainingLength
     /// </summary>
     public static bool TryRead(ref SequenceReader<byte> reader, out int length, out int bytesConsumed)
     {
-        SequencePosition initialPosition = reader.Position;
         int multiplier = 1;
         int value = 0;
         bytesConsumed = 0;

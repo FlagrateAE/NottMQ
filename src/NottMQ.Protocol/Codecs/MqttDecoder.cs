@@ -129,12 +129,13 @@ public static class MqttDecoder
                 break;
 
             case PacketType.Publish:
-                byte qosBits = (byte)((flags >> 1) & 0x03);
+                var publishFlags = (PublishFlags)flags;
+                byte qosBits = (byte)(((byte)(publishFlags & PublishFlags.QoSMask)) >> 1);
                 if (qosBits == 3)
                 {
                     throw new MqttProtocolException("[MQTT-3.3.1-4] PUBLISH QoS 3 is reserved and MUST NOT be used.");
                 }
-                if (qosBits == 0 && (flags & 0x08) != 0)
+                if (qosBits == 0 && publishFlags.HasFlag(PublishFlags.Duplicate))
                 {
                     throw new MqttProtocolException("[MQTT-3.3.1-2] The DUP flag MUST be set to 0 for all QoS 0 messages.");
                 }
@@ -424,7 +425,7 @@ public static class MqttDecoder
         return new UnsubscribePacket
         {
             PacketId = packetId,
-            Topics = topics
+            Filters = topics
         };
     }
 

@@ -50,7 +50,7 @@ public class MqttPrimitivesTests
     public void String_WriteAndRead_RoundtripMatches(string original)
     {
         var writer = new ArrayBufferWriter<byte>();
-        int written = MqttPrimitives.WriteString(writer, original);
+        MqttPrimitives.WriteString(writer, original);
 
         var sequence = new ReadOnlySequence<byte>(writer.WrittenMemory);
         var reader = new SequenceReader<byte>(sequence);
