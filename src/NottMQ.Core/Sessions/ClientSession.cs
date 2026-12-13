@@ -13,6 +13,7 @@ public sealed class ClientSession
     private readonly Func<string, CancellationToken, ValueTask>? _closeHandler;
     private long _lastActivityTicks;
     private int _isCleanDisconnect;
+    private MqttWill? _will;
 
     public ClientSession(
         string clientId,
@@ -22,7 +23,8 @@ public sealed class ClientSession
         DateTime? connectedAtUtc = null,
         TimeProvider? timeProvider = null,
         Func<string, CancellationToken, ValueTask>? closeHandler = null,
-        PersistentSessionState? state = null)
+        PersistentSessionState? state = null,
+        MqttWill? will = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentNullException.ThrowIfNull(connection);
@@ -52,6 +54,7 @@ public sealed class ClientSession
         Connection = connection;
         ConnectedAtUtc = now;
         _lastActivityTicks = now.Ticks;
+        _will = will;
     }
 
     public PersistentSessionState State { get; }
@@ -63,6 +66,7 @@ public sealed class ClientSession
     public DateTime ConnectedAtUtc { get; }
     public DateTime LastActivityUtc => new(Volatile.Read(ref _lastActivityTicks), DateTimeKind.Utc);
     public bool IsCleanDisconnect => Volatile.Read(ref _isCleanDisconnect) == 1;
+    public MqttWill? Will => Volatile.Read(ref _will);
     public IClientConnection Connection { get; }
     public int InflightQoS1Count => State.InflightQoS1Count;
 
@@ -74,7 +78,13 @@ public sealed class ClientSession
     public void MarkCleanDisconnect()
     {
         Volatile.Write(ref _isCleanDisconnect, 1);
+        Volatile.Write(ref _will, null);
     }
+
+    /// <summary>
+    /// Atomically retrieves and clears the session's Will message so it can be published at most once.
+    /// </summary>
+    public MqttWill? ConsumeWill() => Interlocked.Exchange(ref _will, null);
 
     public ValueTask CloseAsync(string reason, CancellationToken cancellationToken = default) =>
         _closeHandler is not null

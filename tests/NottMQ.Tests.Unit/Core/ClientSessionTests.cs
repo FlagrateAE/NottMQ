@@ -167,4 +167,22 @@ public class ClientSessionTests
         Action act = () => session.TrackQoS1Publish(topic, ReadOnlyMemory<byte>.Empty);
         act.Should().Throw<InvalidOperationException>();
     }
+
+    [Fact]
+    public void Will_IsStoredClearedOnCleanDisconnectAndConsumedAtMostOnce()
+    {
+        var will = new MqttWill(TopicName.Parse("devices/c1/status"), "offline"u8.ToArray(), MqttQoS.AtLeastOnce, Retain: true);
+
+        var session1 = new ClientSession("c1", cleanSession: true, keepAliveSeconds: 0, new FakeClientConnection(), will: will);
+        session1.Will.Should().Be(will);
+        session1.ConsumeWill().Should().Be(will);
+        session1.Will.Should().BeNull();
+        session1.ConsumeWill().Should().BeNull();
+
+        var session2 = new ClientSession("c2", cleanSession: true, keepAliveSeconds: 0, new FakeClientConnection(), will: will);
+        session2.MarkCleanDisconnect();
+        session2.IsCleanDisconnect.Should().BeTrue();
+        session2.Will.Should().BeNull();
+        session2.ConsumeWill().Should().BeNull();
+    }
 }

@@ -211,4 +211,38 @@ public class SessionManagerTests
         next.EvictedSessionId.Should().Be(first.Session.Id);
         next.Session.Id.Should().NotBe(first.Session.Id);
     }
+
+    [Fact]
+    public async Task TryRegisterSession_WillQoS2_ReturnsNotAuthorized()
+    {
+        var manager = new SessionManager();
+        var will = new MqttWill(TopicName.Parse("status/c1"), "offline"u8.ToArray(), MqttQoS.ExactlyOnce);
+
+        SessionRegistrationResult result = await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "c1", CleanSession = true, Will = will },
+            new FakeClientConnection("c1"));
+
+        var rejected = result.Should().BeOfType<SessionRegistrationResult.Rejected>().Which;
+        rejected.ReturnCode.Should().Be(ConnectReturnCode.NotAuthorized);
+        manager.ActiveSessionCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task TryRegisterSession_AttachesWillToSession_AndDoesNotPersistAcrossReconnect()
+    {
+        var manager = new SessionManager();
+        var will = new MqttWill(TopicName.Parse("status/c1"), "offline"u8.ToArray(), MqttQoS.AtLeastOnce, Retain: true);
+
+        var first = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "c1", CleanSession = false, Will = will },
+            new FakeClientConnection("c1"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+        first.Session.Will.Should().Be(will);
+        manager.DetachOrRemoveSession(first.Session).Should().BeTrue();
+
+        var second = (await manager.TryRegisterSessionAsync(
+            new ConnectPacket { ClientId = "c1", CleanSession = false },
+            new FakeClientConnection("c2"))).Should().BeOfType<SessionRegistrationResult.Accepted>().Which;
+        second.SessionPresent.Should().BeTrue();
+        second.Session.Will.Should().BeNull();
+    }
 }
