@@ -1347,4 +1347,38 @@ public class MqttConnectionHandlerTests
         handler.IsClosed.Should().BeTrue();
         conn.IsClosed.Should().BeTrue();
     }
+
+    [Fact]
+    public async Task HandlePublish_ExpiredOfflineSubscriber_PurgesOfflineSessionAndTrieSubscription()
+    {
+        var clock = new FakeTimeProvider(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var sessions = new SessionManager(clock, offlineSessionExpiry: TimeSpan.FromSeconds(10));
+        using var trie = new TopicTrie();
+
+        var subConn = new FakeClientConnection("sub");
+        var subHandler = new MqttConnectionHandler(subConn, sessions, trie);
+        await subHandler.HandlePacketAsync(new ConnectPacket { ClientId = "expiring-sub", CleanSession = false });
+        await subHandler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("alerts/temp"), MqttQoS.AtLeastOnce)]
+        });
+        await subHandler.OnDisconnectedAsync();
+
+        sessions.StoredSessionCount.Should().Be(1);
+        trie.SubscriptionCount.Should().Be(1);
+
+        clock.Advance(TimeSpan.FromSeconds(11));
+
+        var pubConn = new FakeClientConnection("pub");
+        var pubHandler = new MqttConnectionHandler(pubConn, sessions, trie);
+        await pubHandler.HandlePacketAsync(new ConnectPacket { ClientId = "pub-1" });
+        await pubHandler.HandlePacketAsync(PublishPacket.CreateQoS1(
+            TopicName.Parse("alerts/temp"),
+            PacketId.Parse(1),
+            "late-message"u8.ToArray()));
+
+        sessions.StoredSessionCount.Should().Be(0);
+        trie.SubscriptionCount.Should().Be(0);
+    }
 }

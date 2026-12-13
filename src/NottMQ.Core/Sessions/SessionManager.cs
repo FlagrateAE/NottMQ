@@ -78,7 +78,14 @@ public sealed class SessionManager
     public bool TryGetSessionOrOfflineState(
         SessionId sessionId,
         out ClientSession? onlineSession,
-        out PersistentSessionState? offlineState)
+        out PersistentSessionState? offlineState) =>
+        TryGetSessionOrOfflineState(sessionId, out onlineSession, out offlineState, out _);
+
+    public bool TryGetSessionOrOfflineState(
+        SessionId sessionId,
+        out ClientSession? onlineSession,
+        out PersistentSessionState? offlineState,
+        out bool isExpired)
     {
         lock (_stateLock)
         {
@@ -87,21 +94,73 @@ public sealed class SessionManager
             {
                 onlineSession = online;
                 offlineState = null;
+                isExpired = false;
                 return true;
             }
 
             if (_offlineSessions.TryGetValue(sessionId.ClientId, out PersistentSessionState? offline) &&
                 offline.Id == sessionId)
             {
+                if (IsExpired(offline))
+                {
+                    _offlineSessions.Remove(sessionId.ClientId);
+                    onlineSession = null;
+                    offlineState = null;
+                    isExpired = true;
+                    return false;
+                }
+
                 onlineSession = null;
                 offlineState = offline;
+                isExpired = false;
                 return true;
             }
 
             onlineSession = null;
             offlineState = null;
+            isExpired = false;
             return false;
         }
+    }
+
+    /// <summary>
+    /// Removes all expired offline persistent sessions and returns their <see cref="SessionId"/>s
+    /// so the caller can purge their subscriptions from the topic trie.
+    /// </summary>
+    public IReadOnlyList<SessionId> PurgeExpiredOfflineSessions()
+    {
+        if (_offlineSessionExpiry <= TimeSpan.Zero)
+        {
+            return [];
+        }
+
+        List<SessionId>? expired = null;
+        lock (_stateLock)
+        {
+            if (_offlineSessions.Count == 0)
+            {
+                return [];
+            }
+
+            foreach ((_, PersistentSessionState state) in _offlineSessions)
+            {
+                if (IsExpired(state))
+                {
+                    expired ??= [];
+                    expired.Add(state.Id);
+                }
+            }
+
+            if (expired is not null)
+            {
+                foreach (SessionId id in expired)
+                {
+                    _offlineSessions.Remove(id.ClientId);
+                }
+            }
+        }
+
+        return expired ?? (IReadOnlyList<SessionId>)[];
     }
 
     public async ValueTask<SessionRegistrationResult> TryRegisterSessionAsync(

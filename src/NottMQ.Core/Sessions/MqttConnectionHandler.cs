@@ -352,8 +352,14 @@ public sealed class MqttConnectionHandler
                 if (!_sessionManager.TryGetSessionOrOfflineState(
                         match.SessionId,
                         out ClientSession? targetSession,
-                        out PersistentSessionState? offlineState))
+                        out PersistentSessionState? offlineState,
+                        out bool isExpired))
                 {
+                    if (isExpired)
+                    {
+                        _topicTrie.UnsubscribeAll(match.SessionId);
+                    }
+
                     continue;
                 }
 

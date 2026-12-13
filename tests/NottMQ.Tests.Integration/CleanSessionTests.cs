@@ -17,9 +17,9 @@ namespace NottMQ.Tests.Integration;
 
 public class CleanSessionTests
 {
-    private static async Task<NottMQBroker> StartBrokerAsync()
+    private static async Task<NottMQBroker> StartBrokerAsync(BrokerOptions? options = null)
     {
-        var broker = new NottMQBroker(new BrokerOptions
+        var broker = new NottMQBroker(options ?? new BrokerOptions
         {
             Host = IPAddress.Loopback,
             Port = 0
@@ -252,6 +252,30 @@ public class CleanSessionTests
 
         await gotMessage.Task.WaitAsync(TimeSpan.FromSeconds(5));
         received.Should().Equal("routed-to-new");
+    }
+
+    [Fact]
+    public async Task ExpiredOfflineSession_PurgedByBrokerSweep_RemovesStoredStateAndSubscriptions()
+    {
+        await using NottMQBroker broker = await StartBrokerAsync(new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0,
+            OfflineSessionExpiry = TimeSpan.FromMilliseconds(150)
+        });
+
+        using (IMqttClient sub = await ConnectClientAsync(broker.Port, "it-cs-expiry", cleanSession: false))
+        {
+            await sub.SubscribeAsync("expiry/t", MqttQualityOfServiceLevel.AtLeastOnce);
+            await sub.DisconnectAsync();
+        }
+
+        await WaitUntilAsync(
+            () => broker.SessionManager.StoredSessionCount == 0 && broker.TopicTrie.SubscriptionCount == 0,
+            TimeSpan.FromSeconds(3));
+
+        broker.SessionManager.StoredSessionCount.Should().Be(0);
+        broker.TopicTrie.SubscriptionCount.Should().Be(0);
     }
 
     private static async Task SendPacketAsync(NetworkStream stream, MqttPacket packet)
