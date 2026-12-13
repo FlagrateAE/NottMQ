@@ -51,6 +51,37 @@ public sealed class TopicTrie : IDisposable
         }
     }
 
+    public int GetSubscriptionCount(SessionId sessionId)
+    {
+        _lock.EnterReadLock();
+        try
+        {
+            return _clientFilters.TryGetValue(sessionId, out HashSet<TopicFilter>? filters)
+                ? filters.Count
+                : 0;
+        }
+        finally
+        {
+            _lock.ExitReadLock();
+        }
+    }
+
+    public bool HasSubscription(SessionId sessionId, TopicFilter topicFilter)
+    {
+        ArgumentNullException.ThrowIfNull(topicFilter);
+
+        _lock.EnterReadLock();
+        try
+        {
+            return _clientFilters.TryGetValue(sessionId, out HashSet<TopicFilter>? filters) &&
+                   filters.Contains(topicFilter);
+        }
+        finally
+        {
+            _lock.ExitReadLock();
+        }
+    }
+
     /// <summary>
     /// Registers or updates a session subscription for the specified validated topic filter.
     /// Returns <c>true</c> if a new subscription was added, or <c>false</c> if an existing subscription's QoS was updated.

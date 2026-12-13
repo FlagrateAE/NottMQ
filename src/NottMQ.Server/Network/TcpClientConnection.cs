@@ -25,6 +25,7 @@ public sealed class TcpClientConnection : IClientConnection
     private readonly PipeReader _pipeReader;
     private readonly PipeWriter _pipeWriter;
     private readonly BrokerOptions _options;
+    private readonly TimeProvider _timeProvider;
     private readonly MqttConnectionHandler _handler;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly CancellationTokenSource _connectionCts = new();
@@ -42,7 +43,8 @@ public sealed class TcpClientConnection : IClientConnection
         SessionManager sessionManager,
         TopicTrie topicTrie,
         BrokerOptions options,
-        RetainedMessageStore? retainedStore = null)
+        RetainedMessageStore? retainedStore = null,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(tcpClient);
         ArgumentNullException.ThrowIfNull(sessionManager);
@@ -51,6 +53,7 @@ public sealed class TcpClientConnection : IClientConnection
 
         _tcpClient = tcpClient;
         _options = options;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         ConnectionId = Guid.NewGuid().ToString("N");
 
         _stream = tcpClient.GetStream();
@@ -383,7 +386,7 @@ public sealed class TcpClientConnection : IClientConnection
         {
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (session.HasKeepAliveExpired(DateTime.UtcNow, _options.KeepAliveMultiplier))
+                if (session.HasKeepAliveExpired(_timeProvider.GetUtcNow().UtcDateTime, _options.KeepAliveMultiplier))
                 {
                     await _handler.CloseAsync("KeepAlive timeout", CancellationToken.None).ConfigureAwait(false);
                     break;
@@ -403,7 +406,7 @@ public sealed class TcpClientConnection : IClientConnection
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
                 await _handler.ResendDueQoS1Async(
-                    DateTime.UtcNow,
+                    _timeProvider.GetUtcNow().UtcDateTime,
                     _options.QoS1RetryInterval,
                     _options.QoS1MaxRetries,
                     cancellationToken).ConfigureAwait(false);

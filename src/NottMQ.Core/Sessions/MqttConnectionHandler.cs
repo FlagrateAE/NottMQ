@@ -252,6 +252,20 @@ public sealed class MqttConnectionHandler : IDisposable
         for (int i = 0; i < subscribe.Subscriptions.Count; i++)
         {
             TopicSubscription subscription = subscribe.Subscriptions[i];
+
+            bool exceedsDepth = _options.MaxTopicFilterLevels > 0 &&
+                                subscription.TopicFilter.Levels.Count > _options.MaxTopicFilterLevels;
+            bool exceedsClientLimit = _options.MaxSubscriptionsPerClient > 0 &&
+                                      !_topicTrie.HasSubscription(session.Id, subscription.TopicFilter) &&
+                                      _topicTrie.GetSubscriptionCount(session.Id) >= _options.MaxSubscriptionsPerClient;
+
+            if (exceedsDepth || exceedsClientLimit)
+            {
+                // [MQTT-3.8.4-5] Reject oversized or over-quota filters with 0x80 Failure.
+                returnCodes[i] = SubscribeReturnCode.Failure;
+                continue;
+            }
+
             // [MQTT-3.8.4-6] Grant at most QoS 1 (AtLeastOnce) until QoS 2 is supported.
             MqttQoS grantedQoS = subscription.RequestedQoS == MqttQoS.AtMostOnce
                 ? MqttQoS.AtMostOnce

@@ -1487,4 +1487,44 @@ public class MqttConnectionHandlerTests
         delivered.Topic.Value.Should().Be("self/echo");
         delivered.Payload.ToArray().Should().Equal("hello-self"u8.ToArray());
     }
+
+    [Fact]
+    public async Task HandleSubscribe_ExceedsDepthOrPerClientQuota_ReturnsFailureWithoutAllocatingTrieNodes()
+    {
+        var sessions = new SessionManager();
+        using var trie = new TopicTrie();
+        var options = new NottMQ.Core.Configuration.BrokerOptions
+        {
+            MaxTopicFilterLevels = 3,
+            MaxSubscriptionsPerClient = 2
+        };
+        var conn = new FakeClientConnection("sub");
+        using var handler = new MqttConnectionHandler(conn, sessions, trie, options);
+
+        await handler.HandlePacketAsync(new ConnectPacket { ClientId = "quota-sub" });
+        conn.SentPackets.Clear();
+
+        await handler.HandlePacketAsync(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions =
+            [
+                new TopicSubscription(TopicFilter.Parse("a/b/c/d"), MqttQoS.AtMostOnce), // 4 levels > 3 -> Failure
+                new TopicSubscription(TopicFilter.Parse("ok/1"), MqttQoS.AtMostOnce),    // 1 of 2 -> Success
+                new TopicSubscription(TopicFilter.Parse("ok/2"), MqttQoS.AtLeastOnce),   // 2 of 2 -> Success
+                new TopicSubscription(TopicFilter.Parse("ok/3"), MqttQoS.AtMostOnce),    // 3 of 2 -> Failure
+                new TopicSubscription(TopicFilter.Parse("ok/1"), MqttQoS.AtLeastOnce)    // Update existing -> Success
+            ]
+        });
+
+        SubAckPacket subAck = conn.SentPackets.Should().ContainSingle()
+            .Which.Should().BeOfType<SubAckPacket>().Subject;
+        subAck.ReturnCodes.Should().Equal(
+            SubscribeReturnCode.Failure,
+            SubscribeReturnCode.SuccessQoS0,
+            SubscribeReturnCode.SuccessQoS1,
+            SubscribeReturnCode.Failure,
+            SubscribeReturnCode.SuccessQoS1);
+        trie.SubscriptionCount.Should().Be(2);
+    }
 }

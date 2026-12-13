@@ -228,7 +228,7 @@ public class QoS1DeliveryTests
         {
             Host = IPAddress.Loopback,
             Port = 0,
-            MaxOutboundQueueBytes = 512 * 1024,
+            MaxOutboundQueueBytes = 2 * 1024 * 1024,
             QoS1RetryInterval = TimeSpan.FromMilliseconds(100),
             QoS1RetryCheckInterval = TimeSpan.FromMilliseconds(50)
         });
@@ -251,7 +251,7 @@ public class QoS1DeliveryTests
         using IMqttClient fastSub = new MqttClientFactory().CreateMqttClient();
         int fastReceived = 0;
         var allFastReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        const int messageCount = 120;
+        const int messageCount = 200;
         fastSub.ApplicationMessageReceivedAsync += _ =>
         {
             if (Interlocked.Increment(ref fastReceived) == messageCount)

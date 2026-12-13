@@ -95,4 +95,16 @@ public sealed class BrokerOptions
     /// Non-positive values disable the byte cap. Defaults to 16 MiB.
     /// </summary>
     public int MaxRetainedBytes { get; set; } = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// Maximum number of slash-separated levels permitted in a SUBSCRIBE topic filter.
+    /// Filters exceeding this depth receive SUBACK Failure (0x80). Non-positive values disable the limit. Defaults to 200.
+    /// </summary>
+    public int MaxTopicFilterLevels { get; set; } = 200;
+
+    /// <summary>
+    /// Maximum number of distinct active topic filters a single session may hold simultaneously.
+    /// Additional filters receive SUBACK Failure (0x80). Non-positive values disable the limit. Defaults to 1,000.
+    /// </summary>
+    public int MaxSubscriptionsPerClient { get; set; } = 1_000;
 }

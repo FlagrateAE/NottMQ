@@ -76,8 +76,14 @@ public static class MqttEncoder
         }
     }
 
+    // Client-side encoder (used for test and client harness support).
     public static void EncodeConnect(ConnectPacket packet, IBufferWriter<byte> writer)
     {
+        if (packet.Will is { Topic: null })
+        {
+            throw new MqttProtocolException("[MQTT-3.1.2-9] Will Topic MUST NOT be null when Will Flag is set.");
+        }
+
         var bodyWriter = GetOrCreateBodyWriter();
 
         // Variable Header
@@ -195,6 +201,7 @@ public static class MqttEncoder
         WritePacket(PacketType.PubAck, 0x00, body, writer);
     }
 
+    // Client-side encoder (used for test and client harness support).
     public static void EncodeSubscribe(SubscribePacket packet, IBufferWriter<byte> writer)
     {
         if (packet.Subscriptions == null || packet.Subscriptions.Count == 0)
@@ -208,6 +215,11 @@ public static class MqttEncoder
 
         foreach (var sub in packet.Subscriptions)
         {
+            if (sub.TopicFilter is null)
+            {
+                throw new MqttProtocolException("[MQTT-3.8.3-3] SUBSCRIBE topic filter MUST NOT be null.");
+            }
+
             if (!Enum.IsDefined(sub.RequestedQoS))
             {
                 throw new MqttProtocolException($"Invalid QoS {(byte)sub.RequestedQoS} in SUBSCRIBE.");
@@ -263,6 +275,11 @@ public static class MqttEncoder
 
         foreach (var filter in packet.Filters)
         {
+            if (filter is null)
+            {
+                throw new MqttProtocolException("[MQTT-3.10.3-2] UNSUBSCRIBE topic filter MUST NOT be null.");
+            }
+
             MqttPrimitives.WriteString(bodyWriter, filter.Value);
         }
 

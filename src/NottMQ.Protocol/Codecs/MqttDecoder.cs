@@ -16,9 +16,20 @@ public static class MqttDecoder
     /// Attempts to decode a single MQTT packet from the provided sequence buffer,
     /// advancing the buffer if successful.
     /// </summary>
-    public static bool TryDecode(ref ReadOnlySequence<byte> buffer, [NotNullWhen(true)] out MqttPacket? packet)
+    /// <returns>
+    /// <see langword="true"/> when a complete packet was decoded and <paramref name="buffer"/> was advanced;
+    /// <see langword="false"/> when more bytes are needed (<paramref name="buffer"/> is left unchanged).
+    /// </returns>
+    /// <exception cref="MqttProtocolException">
+    /// Thrown when the bytes violate MQTT v3.1.1 wire rules or exceed <paramref name="maxPacketSize"/>
+    /// (<paramref name="buffer"/> is left unchanged).
+    /// </exception>
+    public static bool TryDecode(
+        ref ReadOnlySequence<byte> buffer,
+        [NotNullWhen(true)] out MqttPacket? packet,
+        int? maxPacketSize = null)
     {
-        if (TryDecode(buffer, out packet, out SequencePosition consumed, out _))
+        if (TryDecode(buffer, out packet, out SequencePosition consumed, out _, maxPacketSize))
         {
             buffer = buffer.Slice(consumed);
             return true;
@@ -31,6 +42,13 @@ public static class MqttDecoder
     /// Attempts to decode a single MQTT packet from the buffer sequence without modifying the buffer reference directly.
     /// Returns consumed and examined positions for compatibility with <c>System.IO.Pipelines</c>.
     /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when a complete packet was decoded;
+    /// <see langword="false"/> when more bytes are needed.
+    /// </returns>
+    /// <exception cref="MqttProtocolException">
+    /// Thrown when the bytes violate MQTT v3.1.1 wire rules or exceed <paramref name="maxPacketSize"/>.
+    /// </exception>
     public static bool TryDecode(
         ReadOnlySequence<byte> buffer,
         [NotNullWhen(true)] out MqttPacket? packet,

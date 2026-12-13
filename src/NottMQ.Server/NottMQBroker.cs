@@ -12,9 +12,10 @@ namespace NottMQ.Server;
 /// Asynchronous TCP MQTT broker hosting client connections and session lifecycle.
 /// </summary>
 // ReSharper disable once InconsistentNaming
-public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposable
+public sealed class NottMQBroker(BrokerOptions? options = null, TimeProvider? timeProvider = null) : IAsyncDisposable
 {
     private readonly BrokerOptions _options = options ?? new BrokerOptions();
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly ConcurrentDictionary<string, Task> _activeConnections = new(StringComparer.Ordinal);
 
     private TcpListener? _listener;
@@ -25,9 +26,11 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
     private int _stopped;
 
     public int Port { get; private set; }
-    public SessionManager SessionManager { get; } = new(offlineSessionExpiry: (options ?? new BrokerOptions()).OfflineSessionExpiry);
+    public SessionManager SessionManager { get; } = new(
+        timeProvider: timeProvider,
+        offlineSessionExpiry: (options ?? new BrokerOptions()).OfflineSessionExpiry);
     public TopicTrie TopicTrie { get; } = new();
-    public RetainedMessageStore RetainedMessageStore { get; } = new(options ?? new BrokerOptions());
+    public RetainedMessageStore RetainedMessageStore { get; } = new(options ?? new BrokerOptions(), timeProvider);
 
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -139,7 +142,13 @@ public sealed class NottMQBroker(BrokerOptions? options = null) : IAsyncDisposab
             }
 
             tcpClient.NoDelay = true;
-            var connection = new TcpClientConnection(tcpClient, SessionManager, TopicTrie, _options, RetainedMessageStore);
+            var connection = new TcpClientConnection(
+                tcpClient,
+                SessionManager,
+                TopicTrie,
+                _options,
+                RetainedMessageStore,
+                _timeProvider);
             var connectionTask = connection.RunAsync(cancellationToken);
             _activeConnections[connection.ConnectionId] = connectionTask;
 

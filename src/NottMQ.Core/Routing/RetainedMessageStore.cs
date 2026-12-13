@@ -13,21 +13,24 @@ public sealed class RetainedMessageStore : IDisposable
     private readonly Dictionary<string, RetainedMessage> _messages = new(StringComparer.Ordinal);
     private readonly int _maxRetainedMessages;
     private readonly int _maxRetainedBytes;
+    private readonly TimeProvider _timeProvider;
 
     private long _totalBytes;
     private int _disposed;
 
-    public RetainedMessageStore(BrokerOptions? options = null)
+    public RetainedMessageStore(BrokerOptions? options = null, TimeProvider? timeProvider = null)
         : this(
             (options ?? new BrokerOptions()).MaxRetainedMessages,
-            (options ?? new BrokerOptions()).MaxRetainedBytes)
+            (options ?? new BrokerOptions()).MaxRetainedBytes,
+            timeProvider)
     {
     }
 
-    public RetainedMessageStore(int maxRetainedMessages, int maxRetainedBytes)
+    public RetainedMessageStore(int maxRetainedMessages, int maxRetainedBytes, TimeProvider? timeProvider = null)
     {
         _maxRetainedMessages = maxRetainedMessages;
         _maxRetainedBytes = maxRetainedBytes;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public int Count
@@ -106,7 +109,7 @@ public sealed class RetainedMessageStore : IDisposable
                     topic,
                     payload,
                     qualityOfService,
-                    utcNow ?? DateTime.UtcNow);
+                    utcNow ?? _timeProvider.GetUtcNow().UtcDateTime);
                 _totalBytes = nextBytes;
                 return true;
             }
@@ -125,7 +128,7 @@ public sealed class RetainedMessageStore : IDisposable
                 topic,
                 payload,
                 qualityOfService,
-                utcNow ?? DateTime.UtcNow);
+                utcNow ?? _timeProvider.GetUtcNow().UtcDateTime);
 
             _messages.Add(topic.Value, message);
             _totalBytes += message.EstimatedBytes;

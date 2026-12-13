@@ -414,5 +414,40 @@ public class SpecConformanceTests
         var overSeq = new ReadOnlySequence<byte>(wireBytes);
         Action actOver = () => MqttDecoder.TryDecode(overSeq, out _, out _, out _, maxPacketSize: exactSize - 1);
         actOver.Should().Throw<MqttProtocolException>().WithMessage("*exceeds maximum allowed*");
+
+        var refSeq = new ReadOnlySequence<byte>(wireBytes);
+        Action actRefOver = () => MqttDecoder.TryDecode(ref refSeq, out _, maxPacketSize: exactSize - 1);
+        actRefOver.Should().Throw<MqttProtocolException>().WithMessage("*exceeds maximum allowed*");
+        refSeq.Length.Should().Be(exactSize);
+    }
+
+    [Fact]
+    public void Encoder_NullTopicElements_ThrowsProtocolExceptionWithoutWriting()
+    {
+        var writer = new ArrayBufferWriter<byte>();
+
+        Action defaultSub = () => MqttEncoder.Encode(new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [default]
+        }, writer);
+        defaultSub.Should().Throw<MqttProtocolException>();
+        writer.WrittenCount.Should().Be(0);
+
+        Action nullWillTopic = () => MqttEncoder.Encode(new ConnectPacket
+        {
+            ClientId = "c1",
+            Will = new MqttWill(null!, "bye"u8.ToArray())
+        }, writer);
+        nullWillTopic.Should().Throw<MqttProtocolException>();
+        writer.WrittenCount.Should().Be(0);
+
+        Action nullUnsubFilter = () => MqttEncoder.Encode(new UnsubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Filters = [null!]
+        }, writer);
+        nullUnsubFilter.Should().Throw<MqttProtocolException>();
+        writer.WrittenCount.Should().Be(0);
     }
 }
