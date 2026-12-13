@@ -215,6 +215,44 @@ public class PacketEncoderDecoderTests
         EncodeToBytes(PingReqPacket.Instance).Should().Equal(0xC0, 0x00);
         EncodeToBytes(PingRespPacket.Instance).Should().Equal(0xD0, 0x00);
         EncodeToBytes(DisconnectPacket.Instance).Should().Equal(0xE0, 0x00);
+
+        // CONNECT: "MQTT", level 4, CleanSession=1 (0x02), KeepAlive=60 (0x003C), ClientId="c1"
+        var connect = new ConnectPacket { ClientId = "c1", CleanSession = true, KeepAliveSeconds = 60 };
+        EncodeToBytes(connect).Should().Equal(
+            0x10, 0x0E,
+            0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T',
+            0x04, 0x02, 0x00, 0x3C,
+            0x00, 0x02, (byte)'c', (byte)'1');
+
+        // SUBSCRIBE: PacketId=1, filter="a/b" QoS 1
+        var subscribe = new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("a/b"), MqttQoS.AtLeastOnce)]
+        };
+        EncodeToBytes(subscribe).Should().Equal(
+            0x82, 0x08,
+            0x00, 0x01,
+            0x00, 0x03, (byte)'a', (byte)'/', (byte)'b', 0x01);
+
+        // SUBACK: PacketId=1, return codes [0x00, 0x01, 0x80]
+        var subAck = new SubAckPacket
+        {
+            PacketId = PacketId.Parse(1),
+            ReturnCodes = [SubscribeReturnCode.SuccessQoS0, SubscribeReturnCode.SuccessQoS1, SubscribeReturnCode.Failure]
+        };
+        EncodeToBytes(subAck).Should().Equal(0x90, 0x05, 0x00, 0x01, 0x00, 0x01, 0x80);
+
+        // UNSUBSCRIBE: PacketId=2, filter="a/b"
+        var unsubscribe = new UnsubscribePacket
+        {
+            PacketId = PacketId.Parse(2),
+            Filters = [TopicFilter.Parse("a/b")]
+        };
+        EncodeToBytes(unsubscribe).Should().Equal(
+            0xA2, 0x07,
+            0x00, 0x02,
+            0x00, 0x03, (byte)'a', (byte)'/', (byte)'b');
     }
 
     [Fact]

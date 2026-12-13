@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using NottMQ.Core.Routing;
 using NottMQ.Core.Sessions;
 using NottMQ.Protocol.Primitives;
@@ -7,9 +8,21 @@ namespace NottMQ.Tests.Stress;
 /// <summary>
 /// Simple deterministic reference oracle backed by a plain list under a lock
 /// for differential verification of <see cref="TopicTrie"/>.
+/// Uses independent OASIS §4.7 regular expressions rather than calling production validators.
 /// </summary>
-public sealed class SequentialRoutingOracle
+public sealed partial class SequentialRoutingOracle
 {
+    [GeneratedRegex(@"^(?!$)(?:[^+#/\0]*|\+)?(?:/(?:[^+#/\0]*|\+))*(?:/#)?$|^#$")]
+    private static partial Regex IndependentFilterRegex();
+
+    [GeneratedRegex(@"^[^+#\0]+$")]
+    private static partial Regex IndependentTopicNameRegex();
+
+    private static bool IsValidFilter(string? filter) =>
+        !string.IsNullOrEmpty(filter) && IndependentFilterRegex().IsMatch(filter);
+
+    private static bool IsValidTopicName(string? topic) =>
+        !string.IsNullOrEmpty(topic) && IndependentTopicNameRegex().IsMatch(topic);
     private readonly Lock _gate = new();
     private readonly List<SubscriptionEntry> _subscriptions = [];
 
@@ -28,7 +41,7 @@ public sealed class SequentialRoutingOracle
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId.ClientId);
 
-        if (!TopicValidator.IsValidTopicFilter(topicFilter))
+        if (!IsValidFilter(topicFilter))
         {
             return false;
         }
@@ -55,7 +68,7 @@ public sealed class SequentialRoutingOracle
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId.ClientId);
 
-        if (!TopicValidator.IsValidTopicFilter(topicFilter))
+        if (!IsValidFilter(topicFilter))
         {
             return false;
         }
@@ -91,7 +104,7 @@ public sealed class SequentialRoutingOracle
     {
         ArgumentNullException.ThrowIfNull(topicName);
 
-        if (!TopicValidator.IsValidTopicName(topicName))
+        if (!IsValidTopicName(topicName))
         {
             return Array.Empty<TopicMatch>();
         }
@@ -119,7 +132,7 @@ public sealed class SequentialRoutingOracle
 
     public static bool MatchesFilter(string filter, string topic)
     {
-        if (!TopicValidator.IsValidTopicFilter(filter) || !TopicValidator.IsValidTopicName(topic))
+        if (!IsValidFilter(filter) || !IsValidTopicName(topic))
         {
             return false;
         }
