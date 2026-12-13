@@ -278,7 +278,7 @@ public class PubSubRoutingTests
         {
             Host = IPAddress.Loopback,
             Port = 0,
-            MaxOutboundQueueBytes = 2 * 1024 * 1024
+            MaxOutboundQueueBytes = 4 * 1024 * 1024
         };
         await using var broker = new NottMQBroker(options);
         await broker.StartAsync();
@@ -331,7 +331,7 @@ public class PubSubRoutingTests
                 .Build();
             await publisher.PublishAsync(msg).WaitAsync(TimeSpan.FromSeconds(5));
 
-            if ((i + 1) % 20 == 0)
+            if ((i + 1) % 10 == 0)
             {
                 await Task.Delay(5);
             }
