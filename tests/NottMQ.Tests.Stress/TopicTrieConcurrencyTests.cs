@@ -17,7 +17,7 @@ public class TopicTrieConcurrencyTests
         "a/b", "a/c", "x/b", "a/b/c", "$s/a", "$s/b", "z"
     ];
 
-    // PP4: Concurrent operations across 8 threads (each owning disjoint clients) produce the exact same
+    // Concurrent operations across 8 threads (each owning disjoint clients) produce the exact same
     // final trie state and match results as running each thread's operations sequentially on the oracle.
     [Theory]
     [InlineData(101)]
@@ -216,5 +216,61 @@ public class TopicTrieConcurrencyTests
         firstError.Should().BeNull();
         trie.SubscriptionCount.Should().Be(0);
         trie.NodeCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task HundredPlusConcurrentTasks_SharedClientIdsAndLifecycle_LeaveNoLeakedState()
+    {
+        const int taskCount = 120;
+        const int opsPerTask = 40;
+        const int sharedClientPool = 16;
+
+        using var trie = new TopicTrie();
+        var sessions = new SessionManager();
+        using var retained = new RetainedMessageStore();
+
+        Task[] workers = Enumerable.Range(0, taskCount).Select(taskIndex => Task.Run(async () =>
+        {
+            var rng = new Random(2026 + taskIndex * 37);
+            for (int op = 0; op < opsPerTask; op++)
+            {
+                string clientId = $"shared-client-{rng.Next(sharedClientPool)}";
+                var conn = new StressFakeConnection($"conn-{taskIndex}-{op}");
+                using var handler = new MqttConnectionHandler(conn, sessions, trie, retainedStore: retained);
+
+                await handler.HandlePacketAsync(new NottMQ.Protocol.Packets.ConnectPacket
+                {
+                    ClientId = clientId,
+                    CleanSession = true
+                });
+
+                string filter = SharedFilters[rng.Next(SharedFilters.Length)];
+                await handler.HandlePacketAsync(new NottMQ.Protocol.Packets.SubscribePacket
+                {
+                    PacketId = PacketId.Parse((ushort)((op % 60_000) + 1)),
+                    Subscriptions = [new TopicSubscription(TopicFilter.Parse(filter), MqttQoS.AtMostOnce)]
+                });
+
+                string topic = PublishTopics[rng.Next(PublishTopics.Length)];
+                await handler.HandlePacketAsync(
+                    NottMQ.Protocol.Packets.PublishPacket.CreateQoS0(TopicName.Parse(topic), "v"u8.ToArray()));
+
+                await handler.OnDisconnectedAsync();
+            }
+        })).ToArray();
+
+        await Task.WhenAll(workers);
+
+        sessions.ActiveSessionCount.Should().Be(0);
+        trie.SubscriptionCount.Should().Be(0);
+        trie.NodeCount.Should().Be(1);
+    }
+
+    private sealed class StressFakeConnection(string connectionId) : NottMQ.Core.Abstractions.IClientConnection
+    {
+        public string ConnectionId { get; } = connectionId;
+        public ValueTask SendAsync(NottMQ.Protocol.Packets.MqttPacket packet, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask CloseAsync(string reason, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

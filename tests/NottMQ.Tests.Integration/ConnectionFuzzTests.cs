@@ -68,14 +68,19 @@ public class ConnectionFuzzTests
         await AssertBrokerHealthyViaPingAsync(broker.Port);
     }
 
-    [Fact]
-    public async Task RandomBytesPayload_ClosesClientSocket()
+    [Theory]
+    [InlineData(42)]
+    [InlineData(1337)]
+    [InlineData(2026)]
+    [InlineData(7777)]
+    [InlineData(99999)]
+    public async Task RandomBytesPayload_ClosesClientSocket(int seed)
     {
         await using var broker = new NottMQBroker(new BrokerOptions
         {
             Host = IPAddress.Loopback,
             Port = 0,
-            ConnectTimeout = TimeSpan.FromMilliseconds(300)
+            ConnectTimeout = TimeSpan.FromSeconds(10)
         });
         await broker.StartAsync();
 
@@ -84,7 +89,13 @@ public class ConnectionFuzzTests
         await using NetworkStream stream = client.GetStream();
 
         byte[] randomBytes = new byte[256];
-        new Random(42).NextBytes(randomBytes);
+        new Random(seed).NextBytes(randomBytes);
+        // Ensure the first byte is not a valid CONNECT (0x10) so the payload is guaranteed malformed.
+        if (randomBytes[0] == 0x10)
+        {
+            randomBytes[0] = 0x11;
+        }
+
         await stream.WriteAsync(randomBytes);
         await stream.FlushAsync();
 
@@ -93,6 +104,7 @@ public class ConnectionFuzzTests
         int read = await stream.ReadAsync(buffer, cts.Token);
 
         read.Should().Be(0);
+        await AssertBrokerHealthyViaPingAsync(broker.Port);
     }
 
     [Fact]
@@ -181,6 +193,8 @@ public class ConnectionFuzzTests
             reply[4 + i * 2].Should().Be(0xD0);
             reply[4 + i * 2 + 1].Should().Be(0x00);
         }
+
+        await AssertBrokerHealthyViaPingAsync(broker.Port);
     }
 
     [Fact]

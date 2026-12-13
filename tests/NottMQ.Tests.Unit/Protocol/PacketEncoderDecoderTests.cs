@@ -19,11 +19,9 @@ public class PacketEncoderDecoderTests
         bool success = MqttDecoder.TryDecode(ref sequence, out var decodedPacket);
 
         success.Should().BeTrue();
-        decodedPacket.Should().NotBeNull();
-        decodedPacket.Should().BeOfType<T>();
         sequence.Length.Should().Be(0);
 
-        return (T)decodedPacket!;
+        return decodedPacket.Should().BeOfType<T>().Subject;
     }
 
     [Fact]

@@ -179,17 +179,17 @@ public class SpecConformanceTests
         { "Reserved type 15", [0xF0, 0x00] },
         // Overlong Remaining Length
         { "Overlong Remaining Length", [0xC0, 0x80, 0x00] },
-        // Trailing bytes (Bug 4)
+        // Trailing bytes after fixed-length packet body
         { "PINGREQ with trailing bytes", [0xC0, 0x02, 0x00, 0x00] },
         { "DISCONNECT with trailing bytes", [0xE0, 0x01, 0x00] },
         { "PUBACK with trailing bytes", [0x40, 0x03, 0x00, 0x01, 0xFF] },
         { "CONNACK with trailing bytes", [0x20, 0x03, 0x00, 0x00, 0xFF] },
         { "CONNECT with trailing bytes", [0x10, 0x0E, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T', 0x04, 0x02, 0x00, 0x3C, 0x00, 0x01, (byte)'a', 0x99] },
-        // PacketId == 0 (Bug 5)
+        // PacketId == 0 ([MQTT-2.3.1-1])
         { "PUBLISH QoS 1 with PacketId 0", [0x32, 0x05, 0x00, 0x01, (byte)'a', 0x00, 0x00] },
         { "SUBSCRIBE with PacketId 0", [0x82, 0x06, 0x00, 0x00, 0x00, 0x01, (byte)'a', 0x00] },
         { "UNSUBSCRIBE with PacketId 0", [0xA2, 0x05, 0x00, 0x00, 0x00, 0x01, (byte)'a'] },
-        // Empty Topic Name (Bug 6)
+        // Empty Topic Name ([MQTT-4.7.3-1])
         { "PUBLISH with empty Topic Name", [0x30, 0x03, 0x00, 0x00, 0x78] },
         // Invalid filters in SUBSCRIBE / UNSUBSCRIBE
         { "SUBSCRIBE with invalid filter a/#/b", [0x82, 0x0A, 0x00, 0x01, 0x00, 0x05, (byte)'a', (byte)'/', (byte)'#', (byte)'/', (byte)'b', 0x00] },

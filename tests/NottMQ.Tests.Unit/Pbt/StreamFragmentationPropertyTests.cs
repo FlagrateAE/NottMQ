@@ -17,8 +17,21 @@ public class StreamFragmentationPropertyTests
 
         if (bytes.Length == 0) return true;
 
-        // Split into 1-byte, 2-byte, or 3-byte segments to force sequence boundaries across headers & payload
-        for (int chunkSize = 1; chunkSize <= Math.Min(bytes.Length, 7); chunkSize++)
+        // Split across chunk sizes spanning 1 byte up to the full packet length
+        int[] chunkSizes =
+        [
+            1,
+            2,
+            3,
+            5,
+            7,
+            Math.Max(1, bytes.Length / 3),
+            Math.Max(1, bytes.Length / 2),
+            Math.Max(1, bytes.Length - 1),
+            bytes.Length
+        ];
+
+        foreach (int chunkSize in chunkSizes.Where(s => s <= bytes.Length).Distinct())
         {
             var chunks = new List<ReadOnlyMemory<byte>>();
             for (int offset = 0; offset < bytes.Length; offset += chunkSize)

@@ -14,7 +14,6 @@ internal sealed class FakeClientConnection : IClientConnection
     public List<MqttPacket> SentPackets { get; } = [];
     public bool IsClosed { get; private set; }
     public string? CloseReason { get; private set; }
-    public int CloseCount { get; private set; }
     public bool ThrowOnPublish { get; set; }
     public CancellationToken LastSendCancellationToken { get; private set; }
 
@@ -39,7 +38,6 @@ internal sealed class FakeClientConnection : IClientConnection
     {
         IsClosed = true;
         CloseReason = reason;
-        CloseCount++;
         return ValueTask.CompletedTask;
     }
 

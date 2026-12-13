@@ -163,7 +163,7 @@ public class ConnectLifecycleTests
         bytesRead.Should().Be(0);
     }
 
-    // Hypothesis test H1: [MQTT-3.1.2-2] unsupported Protocol Level gets CONNACK 0x01, then close.
+    // [MQTT-3.1.2-2] Unsupported Protocol Level receives CONNACK 0x01 and closes.
     [Fact]
     public async Task Connect_UnsupportedProtocolLevel_RespondsWithConnAck0x01ThenCloses()
     {
@@ -195,7 +195,7 @@ public class ConnectLifecycleTests
         reply[..total].Should().Equal(0x20, 0x02, 0x00, 0x01);
     }
 
-    // Hypothesis test H2: OASIS 3.1.3.5 binary Password is accepted.
+    // OASIS 3.1.3.5: arbitrary binary Password is accepted in CONNECT.
     [Fact]
     public async Task Connect_BinaryPassword_IsAccepted()
     {
@@ -217,7 +217,7 @@ public class ConnectLifecycleTests
         await client.DisconnectAsync();
     }
 
-    // Check test for Sabotage 6: two packets arriving in one TCP write are both answered.
+    // Two packets arriving in a single TCP write are both decoded and answered.
     [Fact]
     public async Task ConnectAndPingReqInOneWrite_BothAreAnswered()
     {
@@ -248,7 +248,7 @@ public class ConnectLifecycleTests
         reply.Should().Equal(0x20, 0x02, 0x00, 0x00, 0xD0, 0x00);
     }
 
-    // Check test for Sabotage 15: a silent socket is closed after ConnectTimeout.
+    // A silent socket that never sends CONNECT is closed after ConnectTimeout.
     [Fact]
     public async Task SilentSocket_IsClosedAfterConnectTimeout()
     {

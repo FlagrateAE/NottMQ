@@ -41,7 +41,7 @@ public class AcceptLoopResilienceTests
     [DllImport("libc", SetLastError = true)]
     private static extern int setrlimit(int resource, ref RLimit limit);
 
-    // Hypothesis test H9: one failed accept() (EMFILE) must not stop the accept loop permanently.
+    // One failed accept() (EMFILE) must not stop the accept loop permanently.
     [LinuxOnlyFact]
     public async Task AcceptFails_WhileDescriptorsAreExhausted_LaterClientStillGetsConnAck()
     {
@@ -52,7 +52,7 @@ public class AcceptLoopResilienceTests
         });
         await broker.StartAsync();
 
-        (await TryConnectAsync(broker.Port, "h9-before")).Should().Be("Success");
+        (await TryConnectAsync(broker.Port, "emfile-before")).Should().Be("Success");
 
         getrlimit(RlimitNofile, out RLimit original).Should().Be(0);
         var fillers = new List<Socket>();
@@ -105,7 +105,7 @@ public class AcceptLoopResilienceTests
         fillers.Should().NotBeEmpty("the test must reach the descriptor limit");
         await Task.Delay(500);
 
-        string after = await TryConnectAsync(broker.Port, "h9-after");
+        string after = await TryConnectAsync(broker.Port, "emfile-after");
         after.Should().Be("Success");
     }
 

@@ -134,7 +134,10 @@ public class TopicTrieDifferentialTests
             }
 
             trie.SubscriptionCount.Should().Be(oracle.SubscriptionCount, $"step {step}: subscription count");
-            trie.NodeCount.Should().BeGreaterThanOrEqualTo(1);
+            if (oracle.SubscriptionCount == 0)
+            {
+                trie.NodeCount.Should().Be(1, $"step {step}: empty trie must prune back to root");
+            }
         }
 
         // Full corpus verification after randomized mutations.

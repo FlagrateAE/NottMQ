@@ -258,7 +258,7 @@ public class TopicTrieTests
         trie.Match(T("$internal/x")).Should().BeEmpty();
     }
 
-    // Hypothesis test H8: 65,535-byte topic with 65,536 empty levels must not stack overflow.
+    // A 65,535-byte topic with 65,536 empty levels must not cause a stack overflow.
     [Fact]
     public void Match_DeepestPossibleTopic_DoesNotOverflowStack()
     {

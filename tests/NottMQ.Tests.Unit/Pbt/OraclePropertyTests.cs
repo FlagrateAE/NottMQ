@@ -16,7 +16,7 @@ namespace NottMQ.Tests.Unit.Pbt;
 
 public class OraclePropertyTests
 {
-    // PP1: NottMQ encodes the exact same bytes as MQTTnet's independent V3.1.1 formatter for PUBLISH.
+    // NottMQ encodes the exact same bytes as MQTTnet's independent V3.1.1 formatter for PUBLISH.
     [Property(Arbitrary = new[] { typeof(MqttPacketGenerators) }, MaxTest = 200)]
     public Property PublishPacket_BytesMatchMqttNetFormatter_AndRoundtrip(PublishPacket packet)
     {
@@ -47,7 +47,7 @@ public class OraclePropertyTests
         return (bytesEqual && decodedMatches).ToProperty();
     }
 
-    // PP1: NottMQ encodes the exact same bytes as MQTTnet's independent V3.1.1 formatter for CONNACK.
+    // NottMQ encodes the exact same bytes as MQTTnet's independent V3.1.1 formatter for CONNACK.
     [Property(Arbitrary = new[] { typeof(MqttPacketGenerators) }, MaxTest = 100)]
     public Property ConnAckPacket_BytesMatchMqttNetFormatter(ConnAckPacket packet)
     {
@@ -65,7 +65,7 @@ public class OraclePropertyTests
         return nottBuffer.WrittenSpan.SequenceEqual(mqttNetBytes).ToProperty();
     }
 
-    // PP1: MQTTnet-encoded CONNECT (with Will and Credentials) decodes in NottMQ to the exact same fields.
+    // MQTTnet-encoded CONNECT (with Will and Credentials) decodes in NottMQ to the exact same fields.
     [Property(Arbitrary = new[] { typeof(MqttPacketGenerators) }, MaxTest = 100)]
     public Property ConnectPacket_FromMqttNetFormatter_DecodesIdentically(ConnectPacket packet)
     {
@@ -93,7 +93,7 @@ public class OraclePropertyTests
         return (ok && decoded is ConnectPacket c && c.Equals(packet) && seq.Length == 0).ToProperty();
     }
 
-    // PP2: Damaged valid packets never fail with an undocumented exception.
+    // Damaged valid packets never fail with an undocumented exception.
     [Property(Arbitrary = new[] { typeof(MqttPacketGenerators) }, MaxTest = 300)]
     public Property Decoder_DamagedValidPacket_NeverThrowsUnexpectedException(
         MqttPacket packet,

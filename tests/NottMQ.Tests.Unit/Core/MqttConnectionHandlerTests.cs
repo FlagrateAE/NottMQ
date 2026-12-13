@@ -182,19 +182,21 @@ public class MqttConnectionHandlerTests
 
         await handler.HandlePacketAsync(PingReqPacket.Instance);
 
+        handler.IsClosed.Should().BeTrue();
+        conn.IsClosed.Should().BeTrue();
         conn.SentPackets.Should().ContainSingle().Which.Should().BeOfType<ConnAckPacket>();
     }
 
     [Fact]
     public async Task WireByteTable_DecoderIntoHandler_ProducesExpectedResponses()
     {
-        // CONNECT with Protocol Level 3 -> CONNACK 0x01 and close (Bug 1)
+        // [MQTT-3.1.2-2] CONNECT with Protocol Level 3 -> CONNACK 0x01 and close.
         var conn = new FakeClientConnection();
-        var handler = new MqttConnectionHandler(conn, new SessionManager());
+        using var handler = new MqttConnectionHandler(conn, new SessionManager());
         byte[] level3Connect =
         [
             0x10, 0x0E, 0x00, 0x04, (byte)'M', (byte)'Q', (byte)'T', (byte)'T',
-            0x03, 0x02, 0x00, 0x3C, 0x00, 0x02, (byte)'h', (byte)'1'
+            0x03, 0x02, 0x00, 0x3C, 0x00, 0x02, (byte)'c', (byte)'1'
         ];
         var seq = new System.Buffers.ReadOnlySequence<byte>(level3Connect);
         MqttDecoder.TryDecode(ref seq, out MqttPacket? decoded).Should().BeTrue();
