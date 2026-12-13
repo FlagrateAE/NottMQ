@@ -9,7 +9,7 @@ namespace NottMQ.Core.Sessions;
 /// <summary>
 /// Handles the MQTT v3.1.1 connection lifecycle and control packets for a single client connection.
 /// </summary>
-public sealed class MqttConnectionHandler
+public sealed class MqttConnectionHandler : IDisposable
 {
     private enum ConnectionState
     {
@@ -23,7 +23,10 @@ public sealed class MqttConnectionHandler
     private readonly TopicTrie _topicTrie;
     private readonly BrokerOptions _options;
     private readonly RetainedMessageStore _retainedStore;
+    private readonly bool _ownsTopicTrie;
+    private readonly bool _ownsRetainedStore;
     private int _state = (int)ConnectionState.AwaitingConnect;
+    private int _disposed;
 
     public MqttConnectionHandler(
         IClientConnection connection,
@@ -37,9 +40,29 @@ public sealed class MqttConnectionHandler
 
         _connection = connection;
         _sessionManager = sessionManager;
+        _ownsTopicTrie = topicTrie is null;
         _topicTrie = topicTrie ?? new TopicTrie();
         _options = options ?? new BrokerOptions();
+        _ownsRetainedStore = retainedStore is null;
         _retainedStore = retainedStore ?? new RetainedMessageStore(_options);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
+
+        if (_ownsTopicTrie)
+        {
+            _topicTrie.Dispose();
+        }
+
+        if (_ownsRetainedStore)
+        {
+            _retainedStore.Dispose();
+        }
     }
 
     public ClientSession? Session { get; private set; }

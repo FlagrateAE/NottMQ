@@ -1381,4 +1381,30 @@ public class MqttConnectionHandlerTests
         sessions.StoredSessionCount.Should().Be(0);
         trie.SubscriptionCount.Should().Be(0);
     }
+
+    [Fact]
+    public void Dispose_DisposesOnlyInternallyOwnedResources_AndLeavesCallerResourcesIntact()
+    {
+        var sessions = new SessionManager();
+        using var sharedTrie = new TopicTrie();
+        using var sharedRetained = new RetainedMessageStore();
+
+        var handlerWithShared = new MqttConnectionHandler(
+            new FakeClientConnection(),
+            sessions,
+            sharedTrie,
+            retainedStore: sharedRetained);
+        handlerWithShared.Dispose();
+        handlerWithShared.Dispose();
+
+        // Caller-provided instances must remain usable after handler disposal.
+        sharedTrie.Subscribe(SessionId.New("c1"), TopicFilter.Parse("a/b"), MqttQoS.AtMostOnce);
+        sharedTrie.SubscriptionCount.Should().Be(1);
+        sharedRetained.Set(TopicName.Parse("a/b"), "ok"u8.ToArray(), MqttQoS.AtMostOnce);
+        sharedRetained.Count.Should().Be(1);
+
+        var handlerWithOwned = new MqttConnectionHandler(new FakeClientConnection(), sessions);
+        handlerWithOwned.Dispose();
+        handlerWithOwned.Dispose();
+    }
 }

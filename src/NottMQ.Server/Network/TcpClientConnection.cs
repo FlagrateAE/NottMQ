@@ -186,6 +186,7 @@ public sealed class TcpClientConnection : IClientConnection
             }
 
             await _handler.OnDisconnectedAsync().ConfigureAwait(false);
+            _handler.Dispose();
             await _pipeReader.CompleteAsync().ConfigureAwait(false);
 
             await _writeLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
