@@ -61,7 +61,8 @@ public sealed class BrokerOptions
 
     /// <summary>
     /// Maximum estimated bytes queued for outbound transmission on a single connection before
-    /// QoS 0 PUBLISH packets are dropped. Non-positive values disable the byte cap. Defaults to 16 MiB.
+    /// QoS 0 PUBLISH packets are dropped, redundant QoS 1 retries are skipped, and non-duplicate
+    /// QoS 1 overflow disconnects the slow subscriber. Non-positive values disable the byte cap. Defaults to 16 MiB.
     /// </summary>
     public int MaxOutboundQueueBytes { get; set; } = 16 * 1024 * 1024;
 

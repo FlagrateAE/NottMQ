@@ -221,6 +221,85 @@ public class QoS1DeliveryTests
         await publisher.DisconnectAsync();
     }
 
+    [Fact]
+    public async Task PublishQoS1_SlowSubscriberExceedsOutboundQueueLimit_IsDisconnectedWhileFastSubscriberReceivesAll()
+    {
+        await using NottMQBroker broker = await StartBrokerAsync(new BrokerOptions
+        {
+            Host = IPAddress.Loopback,
+            Port = 0,
+            MaxOutboundQueueBytes = 512 * 1024,
+            QoS1RetryInterval = TimeSpan.FromMilliseconds(100),
+            QoS1RetryCheckInterval = TimeSpan.FromMilliseconds(50)
+        });
+
+        // Raw TCP subscriber subscribes at QoS 1, then stops reading from its socket.
+        using var slowClient = new TcpClient { ReceiveBufferSize = 4096 };
+        await slowClient.ConnectAsync(IPAddress.Loopback, broker.Port);
+        await using NetworkStream slowStream = slowClient.GetStream();
+
+        await SendPacketAsync(slowStream, new ConnectPacket { ClientId = "it-qos1-slow" });
+        (await ReadPacketAsync(slowStream)).Should().BeOfType<ConnAckPacket>();
+        await SendPacketAsync(slowStream, new SubscribePacket
+        {
+            PacketId = PacketId.Parse(1),
+            Subscriptions = [new TopicSubscription(TopicFilter.Parse("backpressure/q1"), MqttQoS.AtLeastOnce)]
+        });
+        (await ReadPacketAsync(slowStream)).Should().BeOfType<SubAckPacket>();
+
+        // Fast subscriber on the same topic must receive all messages unaffected.
+        using IMqttClient fastSub = new MqttClientFactory().CreateMqttClient();
+        int fastReceived = 0;
+        var allFastReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        const int messageCount = 120;
+        fastSub.ApplicationMessageReceivedAsync += _ =>
+        {
+            if (Interlocked.Increment(ref fastReceived) == messageCount)
+            {
+                allFastReceived.TrySetResult();
+            }
+
+            return Task.CompletedTask;
+        };
+
+        await fastSub.ConnectAsync(new MqttClientOptionsBuilder()
+            .WithTcpServer("127.0.0.1", broker.Port)
+            .WithProtocolVersion(MqttProtocolVersion.V311)
+            .WithClientId("it-qos1-fast")
+            .Build());
+        await fastSub.SubscribeAsync("backpressure/q1", MqttQualityOfServiceLevel.AtLeastOnce);
+
+        using IMqttClient publisher = await ConnectClientAsync(broker.Port, "it-qos1-pub-bp");
+        byte[] payload = new byte[32_768];
+        Array.Fill(payload, (byte)'x');
+
+        for (int i = 0; i < messageCount; i++)
+        {
+            await publisher.PublishBinaryAsync("backpressure/q1", payload, MqttQualityOfServiceLevel.AtLeastOnce)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+
+            if ((i + 1) % 10 == 0)
+            {
+                await Task.Delay(5);
+            }
+        }
+
+        await allFastReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        fastReceived.Should().Be(messageCount);
+
+        // The slow QoS 1 subscriber must be disconnected by the broker to bound outbound memory.
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (broker.SessionManager.TryGetSession("it-qos1-slow", out _) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(25);
+        }
+
+        broker.SessionManager.TryGetSession("it-qos1-slow", out _).Should().BeFalse();
+
+        await publisher.DisconnectAsync();
+        await fastSub.DisconnectAsync();
+    }
+
     private static async Task SendPacketAsync(NetworkStream stream, MqttPacket packet)
     {
         var writer = new ArrayBufferWriter<byte>();
