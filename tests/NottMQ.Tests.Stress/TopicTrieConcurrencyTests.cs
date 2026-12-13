@@ -129,4 +129,92 @@ public class TopicTrieConcurrencyTests
         trie.SubscriptionCount.Should().Be(0);
         trie.NodeCount.Should().Be(1);
     }
+
+    [Fact]
+    public void ConcurrentMatchUnderHeavyStructuralChurn_CompletesWithoutDictionaryCorruption()
+    {
+        const int writerCount = 4;
+        const int readerCount = 8;
+        const int writerIterations = 1_500;
+
+        using var trie = new TopicTrie();
+        using var barrier = new Barrier(writerCount + readerCount);
+        int writersDone = 0;
+        Exception? firstError = null;
+
+        TopicFilter hotFilter = TopicFilter.Parse("churn/hot");
+        TopicFilter hotWildcard = TopicFilter.Parse("churn/+/leaf");
+        TopicName hotTopic = TopicName.Parse("churn/hot");
+        TopicName leafTopic = TopicName.Parse("churn/hot/leaf");
+
+        var writers = Enumerable.Range(0, writerCount).Select(w => new Thread(() =>
+        {
+            try
+            {
+                barrier.SignalAndWait();
+                var sessions = Enumerable.Range(0, 32).Select(i => SessionId.New($"w{w}_s{i}")).ToArray();
+
+                for (int i = 0; i < writerIterations; i++)
+                {
+                    SessionId s = sessions[i % sessions.Length];
+                    TopicFilter dynamicFilter = TopicFilter.Parse($"churn/w{w}/k{i % 64}");
+
+                    trie.Subscribe(s, hotFilter, MqttQoS.AtMostOnce);
+                    trie.Subscribe(s, hotWildcard, MqttQoS.AtLeastOnce);
+                    trie.Subscribe(s, dynamicFilter, MqttQoS.AtMostOnce);
+
+                    if ((i & 1) == 0)
+                    {
+                        trie.Unsubscribe(s, hotFilter);
+                        trie.Unsubscribe(s, dynamicFilter);
+                    }
+                    else
+                    {
+                        trie.UnsubscribeAll(s);
+                    }
+                }
+
+                foreach (SessionId s in sessions)
+                {
+                    trie.UnsubscribeAll(s);
+                }
+            }
+            catch (Exception ex)
+            {
+                Interlocked.CompareExchange(ref firstError, ex, null);
+            }
+            finally
+            {
+                Interlocked.Increment(ref writersDone);
+            }
+        })).ToArray();
+
+        var readers = Enumerable.Range(0, readerCount).Select(r => new Thread(() =>
+        {
+            try
+            {
+                barrier.SignalAndWait();
+                int iteration = 0;
+                while (Volatile.Read(ref writersDone) < writerCount && Volatile.Read(ref firstError) is null)
+                {
+                    trie.Match(hotTopic);
+                    trie.Match(leafTopic);
+                    trie.Match(TopicName.Parse($"churn/w{r % writerCount}/k{iteration++ % 64}"));
+                }
+            }
+            catch (Exception ex)
+            {
+                Interlocked.CompareExchange(ref firstError, ex, null);
+            }
+        })).ToArray();
+
+        foreach (Thread t in writers) t.Start();
+        foreach (Thread t in readers) t.Start();
+        foreach (Thread t in writers) t.Join();
+        foreach (Thread t in readers) t.Join();
+
+        firstError.Should().BeNull();
+        trie.SubscriptionCount.Should().Be(0);
+        trie.NodeCount.Should().Be(1);
+    }
 }
