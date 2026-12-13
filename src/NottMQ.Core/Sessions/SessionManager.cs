@@ -113,6 +113,11 @@ public sealed class SessionManager
         ArgumentNullException.ThrowIfNull(connect);
         ArgumentNullException.ThrowIfNull(connection);
 
+        if (connect.Will?.QoS == MqttQoS.ExactlyOnce)
+        {
+            return new SessionRegistrationResult.Rejected(ConnectReturnCode.NotAuthorized);
+        }
+
         string clientId = connect.ClientId;
 
         if (string.IsNullOrEmpty(clientId))
@@ -185,7 +190,8 @@ public sealed class SessionManager
                         connection,
                         timeProvider: _timeProvider,
                         closeHandler: closeHandler,
-                        state: state);
+                        state: state,
+                        will: connect.Will);
 
                     _onlineSessions[clientId] = newSession;
                     return new SessionRegistrationResult.Accepted(newSession, sessionPresent, evictedSessionId);

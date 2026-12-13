@@ -112,7 +112,7 @@ public sealed class MqttConnectionHandler
         }
     }
 
-    public ValueTask OnDisconnectedAsync()
+    public async ValueTask OnDisconnectedAsync()
     {
         Volatile.Write(ref _state, (int)ConnectionState.Closed);
         ClientSession? session = Session;
@@ -124,9 +124,13 @@ public sealed class MqttConnectionHandler
             {
                 _topicTrie.UnsubscribeAll(session.Id);
             }
-        }
 
-        return ValueTask.CompletedTask;
+            if (!session.IsCleanDisconnect && session.ConsumeWill() is { } will)
+            {
+                await PublishToSubscribersAsync(will.Topic, will.Message, will.QoS, will.Retain)
+                    .ConfigureAwait(false);
+            }
+        }
     }
 
     private async ValueTask HandleConnectHandshakeAsync(MqttPacket packet, CancellationToken cancellationToken)
@@ -300,19 +304,40 @@ public sealed class MqttConnectionHandler
             return;
         }
 
-        if (publish.Retain)
+        await PublishToSubscribersAsync(
+            publish.Topic,
+            publish.Payload,
+            publish.QualityOfService,
+            publish.Retain).ConfigureAwait(false);
+
+        if (publish.QualityOfService == MqttQoS.AtLeastOnce)
         {
-            if (publish.Payload.Length == 0)
+            // [MQTT-3.4.1-1] Acknowledge QoS 1 PUBLISH to the sender even if there are no subscribers.
+            await _connection.SendAsync(
+                new PubAckPacket { PacketId = publish.PacketId!.Value },
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask PublishToSubscribersAsync(
+        TopicName topic,
+        ReadOnlyMemory<byte> payload,
+        MqttQoS qualityOfService,
+        bool retain)
+    {
+        if (retain)
+        {
+            if (payload.Length == 0)
             {
-                _retainedStore.Clear(publish.Topic);
+                _retainedStore.Clear(topic);
             }
             else
             {
-                _retainedStore.Set(publish.Topic, publish.Payload, publish.QualityOfService);
+                _retainedStore.Set(topic, payload, qualityOfService);
             }
         }
 
-        IReadOnlyList<TopicMatch> matches = _topicTrie.Match(publish.Topic);
+        IReadOnlyList<TopicMatch> matches = _topicTrie.Match(topic);
         if (matches.Count > 0)
         {
             PublishPacket? qos0Outbound = null;
@@ -330,26 +355,26 @@ public sealed class MqttConnectionHandler
                 try
                 {
                     // Effective QoS is the minimum of the incoming PUBLISH QoS and the subscriber's granted QoS.
-                    var effectiveQoS = (MqttQoS)Math.Min((byte)publish.QualityOfService, (byte)match.GrantedQoS);
+                    var effectiveQoS = (MqttQoS)Math.Min((byte)qualityOfService, (byte)match.GrantedQoS);
                     if (targetSession is not null)
                     {
                         if (effectiveQoS == MqttQoS.AtLeastOnce)
                         {
-                            PublishPacket qos1Outbound = targetSession.TrackQoS1Publish(publish.Topic, publish.Payload);
+                            PublishPacket qos1Outbound = targetSession.TrackQoS1Publish(topic, payload);
                             await targetSession.Connection.SendAsync(qos1Outbound, CancellationToken.None).ConfigureAwait(false);
                         }
                         else
                         {
                             // [MQTT-3.3.1-9] Forwarded PUBLISH to existing subscribers always has RETAIN = 0.
-                            qos0Outbound ??= PublishPacket.CreateQoS0(publish.Topic, publish.Payload, retain: false);
+                            qos0Outbound ??= PublishPacket.CreateQoS0(topic, payload, retain: false);
                             await targetSession.Connection.SendAsync(qos0Outbound, CancellationToken.None).ConfigureAwait(false);
                         }
                     }
                     else if (offlineState is not null && effectiveQoS == MqttQoS.AtLeastOnce)
                     {
                         offlineState.TryEnqueueOfflineQoS1(
-                            publish.Topic,
-                            publish.Payload,
+                            topic,
+                            payload,
                             _options.MaxOfflineQueueMessages,
                             _options.MaxOfflineQueueBytes);
                     }
@@ -359,14 +384,6 @@ public sealed class MqttConnectionHandler
                     // Isolate per-subscriber delivery failures so remaining subscribers and the publisher continue.
                 }
             }
-        }
-
-        if (publish.QualityOfService == MqttQoS.AtLeastOnce)
-        {
-            // [MQTT-3.4.1-1] Acknowledge QoS 1 PUBLISH to the sender even if there are no subscribers.
-            await _connection.SendAsync(
-                new PubAckPacket { PacketId = publish.PacketId!.Value },
-                cancellationToken).ConfigureAwait(false);
         }
     }
 
