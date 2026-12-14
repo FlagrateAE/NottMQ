@@ -485,3 +485,4 @@ $RECYCLE.BIN/
 scripts/metrics.ps1
 metrics.cmd
 StrykerOutput/
+hardware/**/secrets.h

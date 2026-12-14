@@ -12,10 +12,14 @@ namespace NottMQ.Server;
 /// Asynchronous TCP MQTT broker hosting client connections and session lifecycle.
 /// </summary>
 // ReSharper disable once InconsistentNaming
-public sealed class NottMQBroker(BrokerOptions? options = null, TimeProvider? timeProvider = null) : IAsyncDisposable
+public sealed class NottMQBroker(
+    BrokerOptions? options = null,
+    TimeProvider? timeProvider = null,
+    Action<string>? messageLogger = null) : IAsyncDisposable
 {
     private readonly BrokerOptions _options = options ?? new BrokerOptions();
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly Action<string>? _messageLogger = messageLogger;
     private readonly ConcurrentDictionary<string, Task> _activeConnections = new(StringComparer.Ordinal);
 
     private TcpListener? _listener;
@@ -148,7 +152,8 @@ public sealed class NottMQBroker(BrokerOptions? options = null, TimeProvider? ti
                 TopicTrie,
                 _options,
                 RetainedMessageStore,
-                _timeProvider);
+                _timeProvider,
+                _messageLogger);
             var connectionTask = connection.RunAsync(cancellationToken);
             _activeConnections[connection.ConnectionId] = connectionTask;
 

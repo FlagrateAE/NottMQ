@@ -1,6 +1,8 @@
 using System.Buffers;
+using System.Globalization;
 using System.IO.Pipelines;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading.Channels;
 using NottMQ.Core.Abstractions;
 using NottMQ.Core.Configuration;
@@ -20,12 +22,15 @@ public sealed class TcpClientConnection : IClientConnection
 {
     private readonly record struct QueuedOutboundPacket(MqttPacket Packet, int EstimatedBytes);
 
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     private readonly TcpClient _tcpClient;
     private readonly NetworkStream _stream;
     private readonly PipeReader _pipeReader;
     private readonly PipeWriter _pipeWriter;
     private readonly BrokerOptions _options;
     private readonly TimeProvider _timeProvider;
+    private readonly Action<string>? _messageLogger;
     private readonly MqttConnectionHandler _handler;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly CancellationTokenSource _connectionCts = new();
@@ -44,7 +49,8 @@ public sealed class TcpClientConnection : IClientConnection
         TopicTrie topicTrie,
         BrokerOptions options,
         RetainedMessageStore? retainedStore = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Action<string>? messageLogger = null)
     {
         ArgumentNullException.ThrowIfNull(tcpClient);
         ArgumentNullException.ThrowIfNull(sessionManager);
@@ -54,6 +60,7 @@ public sealed class TcpClientConnection : IClientConnection
         _tcpClient = tcpClient;
         _options = options;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _messageLogger = messageLogger;
         ConnectionId = Guid.NewGuid().ToString("N");
 
         _stream = tcpClient.GetStream();
@@ -102,7 +109,13 @@ public sealed class TcpClientConnection : IClientConnection
                     if (packet is not null)
                     {
                         bool hadSession = _handler.Session is not null;
+                        string? clientIdBefore = _handler.Session?.ClientId;
                         await _handler.HandlePacketAsync(packet, linkedCts.Token).ConfigureAwait(false);
+
+                        if (_messageLogger is not null)
+                        {
+                            LogInboundPacket(packet, _handler.Session?.ClientId ?? clientIdBefore);
+                        }
 
                         if (!hadSession && _handler.Session is not null)
                         {
@@ -188,7 +201,14 @@ public sealed class TcpClientConnection : IClientConnection
                 catch (OperationCanceledException) { }
             }
 
+            ClientSession? disconnectedSession = _handler.Session;
             await _handler.OnDisconnectedAsync().ConfigureAwait(false);
+            if (_messageLogger is not null && disconnectedSession is not null && !disconnectedSession.IsCleanDisconnect)
+            {
+                string ts = _timeProvider.GetLocalNow().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+                _messageLogger($"[{ts}] DISCONNECT  client='{disconnectedSession.ClientId}' (unexpected)");
+            }
+
             _handler.Dispose();
             await _pipeReader.CompleteAsync().ConfigureAwait(false);
 
@@ -415,5 +435,94 @@ public sealed class TcpClientConnection : IClientConnection
         catch (OperationCanceledException)
         {
         }
+    }
+
+    private void LogInboundPacket(MqttPacket packet, string? clientId)
+    {
+        string ts = _timeProvider.GetLocalNow().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        string? line = packet switch
+        {
+            ConnectPacket connect => _handler.Session is not null
+                ? $"[{ts}] CONNECT     client='{clientId ?? connect.ClientId}' cleanSession={(connect.CleanSession ? "true" : "false")} keepAlive={connect.KeepAliveSeconds}s"
+                : $"[{ts}] CONNECT     client='{connect.ClientId}' (rejected)",
+            PublishPacket publish =>
+                $"[{ts}] PUBLISH     client='{clientId}' topic='{publish.Topic.Value}' qos={(int)publish.QualityOfService} retain={(publish.Retain ? "true" : "false")} payload={FormatPayload(publish.Payload)}",
+            SubscribePacket subscribe =>
+                $"[{ts}] SUBSCRIBE   client='{clientId}' filters=[{string.Join(", ", subscribe.Subscriptions.Select(s => $"'{s.TopicFilter.Value}' (QoS {(int)s.RequestedQoS})"))}]",
+            UnsubscribePacket unsubscribe =>
+                $"[{ts}] UNSUBSCRIBE client='{clientId}' filters=[{string.Join(", ", unsubscribe.Filters.Select(f => $"'{f.Value}'"))}]",
+            DisconnectPacket =>
+                $"[{ts}] DISCONNECT  client='{clientId}'",
+            _ => null
+        };
+
+        if (line is not null)
+        {
+            _messageLogger!(line);
+        }
+    }
+
+    private static string FormatPayload(ReadOnlyMemory<byte> payload)
+    {
+        if (payload.IsEmpty)
+        {
+            return "(empty)";
+        }
+
+        ReadOnlySpan<byte> span = payload.Span;
+        if (TryFormatAsPrintableText(span, out string? text))
+        {
+            return $"\"{text}\" ({span.Length}B)";
+        }
+
+        const int maxBytesToShow = 16;
+        int count = Math.Min(span.Length, maxBytesToShow);
+        var dec = new StringBuilder(count * 5);
+        var hex = new StringBuilder(count * 3);
+        for (int i = 0; i < count; i++)
+        {
+            if (i > 0)
+            {
+                dec.Append(", ");
+                hex.Append(' ');
+            }
+
+            dec.Append(span[i].ToString(CultureInfo.InvariantCulture));
+            hex.Append(span[i].ToString("X2", CultureInfo.InvariantCulture));
+        }
+
+        string suffix = span.Length > maxBytesToShow ? ", ..." : string.Empty;
+        string hexSuffix = span.Length > maxBytesToShow ? " ..." : string.Empty;
+        return $"[{dec}{suffix}] ({hex}{hexSuffix}, {span.Length}B)";
+    }
+
+    private static bool TryFormatAsPrintableText(ReadOnlySpan<byte> span, out string? text)
+    {
+        text = null;
+        if (span.Length > 256)
+        {
+            return false;
+        }
+
+        string decoded;
+        try
+        {
+            decoded = StrictUtf8.GetString(span);
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+
+        foreach (char c in decoded)
+        {
+            if (char.IsControl(c) && c is not '\t' and not '\r' and not '\n')
+            {
+                return false;
+            }
+        }
+
+        text = decoded.Length > 64 ? string.Concat(decoded.AsSpan(0, 64), "...") : decoded;
+        return true;
     }
 }
